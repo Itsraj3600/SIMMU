@@ -20,7 +20,7 @@ The personal MCP gateway is the primary integration point for SIMMU and authoris
 - simmu_mcp_client_token: a dedicated random bearer token for the first MCP client. Do not reuse the admin or device token.
 - simmu_api_token: existing backend service token used only for the internal SDCP read adapter.
 
-Set SIMMU_API_BASE_URL to the internal API URL if it differs from http://simmu-api:8787. Install dependencies from requirements.txt and start with python -m mcp.server. Do not expose the listener publicly. Restrict it to the homelab/Tailscale network and configure firewall rules before any remote-client test.
+Set SIMMU_API_BASE_URL to the internal API URL if it differs from http://simmu-api:8787. Install dependencies from requirements.txt and start with python -m simmu_mcp.server. Do not expose the listener publicly. Restrict it to the homelab/Tailscale network and configure firewall rules before any remote-client test.
 
 ## Trust model
 1. Every AI client gets its own revocable identity and token; never share the homelab admin token.
