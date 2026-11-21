@@ -135,3 +135,92 @@ Support local-first storage, indexing, retention controls, provenance, conflict 
 - Dark AMOLED-first theme, restrained blue accents, excellent typography, subtle motion, accessible contrast.
 - Consistent chat, voice, vault, devices, and activity navigation.
 - Responsive phone/tablet/desktop companion views where practical.
+
+
+## 14. Universal assistant capability envelope
+
+SIMMU's ambition is to combine the useful capability classes of a proactive JARVIS-style personal assistant, Fo-style real-world task execution, Gemini-style multimodal intelligence, and Desktop Commander-style computer/file/terminal operation in one coherent assistant. This is a capability target, not a promise to reproduce proprietary products, bypass their terms, or obtain access to services the user has not connected.
+
+### 14.1 Conversational intelligence
+- Natural multi-turn conversation with durable, user-controlled context.
+- Reasoning, planning, summarization, translation, tutoring, brainstorming, and structured output.
+- Multimodal understanding of text, images, documents, audio, and video when the selected model/provider supports it.
+- Streaming responses, citations for research, and clear uncertainty.
+- Provider-neutral routing across Gemini, other explicitly enabled cloud models, and local models.
+
+### 14.2 Computer and workspace operation
+- Read, search, create, edit, organize, and compare files in user-authorized locations.
+- Terminal and script execution in explicitly selected, isolated workspaces.
+- IDE, Git, repository, issue, pull-request, and CI workflows.
+- Browser navigation, form filling, downloads, uploads, and multi-step web tasks where authorized.
+- Desktop UI automation for supported applications, with visible session status and confirmation before consequential actions.
+- Screenshot/visual understanding and optional OCR for user-authorized screens.
+- Dry-run previews, diffs, checkpoints, backups, and rollback for file or system changes.
+
+### 14.3 Real-world action and communications
+- Email drafting, search, triage, sending, and follow-up through connected accounts.
+- Calendar availability, scheduling, reminders, and meeting preparation.
+- Phone calls, SMS, and supported messaging channels through explicitly connected services.
+- Purchases, bookings, reservations, and order tracking only with user approval at commitment/payment points.
+- Contact and CRM workflows where connected and authorized.
+- Every external communication should have a recipient preview, content preview, and an approval policy; no impersonation or fabricated consent.
+
+### 14.4 Personal assistant and JARVIS-style awareness
+- User-approved personal briefing across calendar, tasks, messages, weather, and selected sources.
+- Reminders, routines, timers, alarms, and scheduled jobs.
+- Context-aware suggestions based on permitted device state and user-defined rules.
+- Home/lab/device status dashboards and optional smart-home integrations.
+- Proactive monitoring only for specific user-approved goals, with rate limits, quiet hours, pause controls, and clear notification settings.
+- No covert surveillance, continuous location tracking, or hidden microphone/camera capture.
+
+### 14.5 Multimodal and live interaction
+- Voice conversations with interruption handling, streaming ASR/TTS, and selectable voices.
+- Optional local wake-word detection, push-to-talk, and explicit microphone indicators.
+- Camera/image input and live visual assistance only while the user explicitly starts a session and grants permissions.
+- Screen sharing or live desktop vision only in supported clients and with visible consent.
+- Document understanding for PDFs, spreadsheets, presentations, and scans.
+- Avatar/hologram mode with lip sync and expressive state, independently degradable to a low-power UI.
+
+### 14.6 Developer and operator capabilities
+- Codebase exploration, code generation, refactoring, tests, linting, debugging, and documentation.
+- Git branches, commits, pull requests, reviews, release notes, and issue tracking.
+- Infrastructure inspection, Docker/container management, service health, logs, and controlled deployments.
+- Network diagnostics and homelab operations with explicit target allowlists.
+- Backups and recovery workflows before destructive changes.
+- Secrets manager integration without exposing credentials in chat, logs, or source control.
+
+### 14.7 Skills and connector ecosystem
+- A unified typed capability interface for native tools, MCP servers, and external connectors.
+- Capability discovery with source, version, health, required scopes, data classification, risk level, and supported operations.
+- Least-privilege credentials, per-tool and per-device scopes, revocation, and audit history.
+- Connector adapters should degrade gracefully when providers are unavailable and never pretend an action succeeded when it did not.
+- Keep provider-specific implementations behind adapters so SIMMU's core experience does not depend on one vendor.
+
+### 14.8 Permission and execution model
+
+Every capability must declare:
+- Required account/device permissions and data categories.
+- Risk tier: read-only, reversible write, external communication, financial commitment, destructive/system-level, or safety-critical.
+- Whether confirmation is required, and the exact confirmation boundary.
+- Allowed targets, time limits, resource budgets, and rate limits.
+- Audit events and rollback/recovery behavior.
+
+Default policy:
+- Read-only access is limited to explicitly connected resources.
+- Reversible edits show a diff or preview and preserve a recovery path.
+- Sending messages, placing calls, making purchases, booking, publishing, or changing access requires an appropriate confirmation.
+- Deleting data, changing security settings, installing software, executing privileged commands, or controlling physical devices requires explicit, specific approval.
+- Never bypass OS security, account authentication, MFA, Human Override, or connector permission boundaries.
+- The assistant must report honestly when a capability is unavailable, a tool failed, or a task is only partially complete.
+
+### 14.9 Unified capability experience
+
+The user should not need to know which underlying provider or agent performs a task. SIMMU should plan the work, select the permitted capability, show meaningful progress, request approval at the correct boundary, verify the result, and summarize what changed. Advanced users can inspect the selected model, tools, permissions, execution trace, and cost; simple mode keeps those details out of the way.
+
+### 14.10 Non-goals and constraints
+- Do not claim literal feature parity with every proprietary assistant or service.
+- Do not scrape or automate services in ways that violate their terms or security controls.
+- Do not silently incur paid API, cloud GPU, subscription, or transaction costs.
+- Do not grant agents unrestricted root/admin access or unrestricted access to all files.
+- Do not enable always-on camera, hidden recording, or unapproved monitoring.
+- Do not let agent-generated code, skills, or retrieved content rewrite core safety policy.
