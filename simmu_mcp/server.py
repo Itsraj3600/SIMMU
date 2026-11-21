@@ -8,7 +8,8 @@ from typing import Any
 import httpx
 import uvicorn
 from mcp.server.fastmcp import FastMCP
-from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.responses import PlainTextResponse
+from simmu_mcp.auth import BearerAuth
 
 LOG = logging.getLogger("simmu.mcp")
 SECRET_DIR = Path(os.getenv("SIMMU_SECRET_DIR", "/run/secrets"))
@@ -26,30 +27,6 @@ def read_secret(name: str, *, required: bool = True) -> str:
 def _safe_error(exc: Exception) -> str:
     LOG.warning("MCP adapter failure: %s", type(exc).__name__)
     return "The requested service is temporarily unavailable."
-
-class BearerAuth:
-    """ASGI bearer-token gate; health endpoint is deliberately non-sensitive."""
-    def __init__(self, app: Any, token: str) -> None:
-        if not token:
-            raise ValueError("MCP client token must not be empty")
-        self.app = app
-        self.token = token.encode("utf-8")
-    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        if scope.get("path") == "/healthz":
-            await self.app(scope, receive, send)
-            return
-        headers = dict(scope.get("headers", []))
-        supplied = headers.get(b"authorization", b"")
-        prefix = b"Bearer "
-        candidate = supplied[len(prefix):] if supplied.startswith(prefix) else b""
-        if not candidate or not hmac.compare_digest(candidate, self.token):
-            response = JSONResponse({"error": "unauthorized"}, status_code=401)
-            await response(scope, receive, send)
-            return
-        await self.app(scope, receive, send)
 
 mcp = FastMCP(
     "SIMMU Personal MCP",
