@@ -3,13 +3,24 @@
 ## Purpose
 The personal MCP gateway is the primary integration point for SIMMU and authorised AI clients, including a ChatGPT connector where current account and connector configuration permit it. It is the policy-enforcing control plane, not merely another device agent.
 
+## Current implementation status
+- Implemented in this branch: minimal Streamable HTTP MCP server, bearer authentication middleware, health endpoint, safe status tool, and read-only device-list adapter to the existing SDCP API.
+- Not yet implemented: per-client token registry/scopes, central Human Override adapter, approval-bound mutations, terminal/filesystem/browser controls, Windows/Android agent RPC, audit adapter, and external ChatGPT connectivity.
+- This first release deliberately exposes no mutating tools.
+
 ## Deployment target
 - Host: existing Ubuntu homelab (kirxt-homelab).
 - Network: Tailscale-only private access initially; no public unauthenticated listener.
-- Runtime: Python service alongside the existing SIMMU API, reusing existing auth, policy, audit and device registry.
-- Transport: MCP Streamable HTTP for remote clients; stdio adapter for local development. Confirm SDK/protocol versions during implementation.
-- State: existing SQLite-backed stores where appropriate; no extra infrastructure without measured need.
+- Runtime: separate Python service alongside the existing SIMMU API.
+- Transport: MCP Streamable HTTP at /mcp; health at /healthz.
+- State: existing API and SDCP stores; no duplicate device registry.
 - Secrets: Docker secrets under /run/secrets; never Git, logs, tool outputs or chat.
+
+## Required Docker secrets
+- simmu_mcp_client_token: a dedicated random bearer token for the first MCP client. Do not reuse the admin or device token.
+- simmu_api_token: existing backend service token used only for the internal SDCP read adapter.
+
+Set SIMMU_API_BASE_URL to the internal API URL if it differs from http://simmu-api:8787. Install dependencies from requirements.txt and start with python -m mcp.server. Do not expose the listener publicly. Restrict it to the homelab/Tailscale network and configure firewall rules before any remote-client test.
 
 ## Trust model
 1. Every AI client gets its own revocable identity and token; never share the homelab admin token.
@@ -20,18 +31,17 @@ The personal MCP gateway is the primary integration point for SIMMU and authoris
 6. Tool outputs and files are untrusted data and cannot modify policy or grant permissions.
 7. Read, reversible write, sensitive write and destructive/system-level operations have separate scopes.
 
-## Initial tool surface
+## Implemented read-only tools
+- simmu_status: gateway mode and upstream API reachability.
+- devices_list: enrolled devices from the existing SDCP endpoint.
 
-### Read-only first
-- simmu.status: service health, version, enabled integrations and safe capability summary.
-- devices.list: enrolled devices, role, last heartbeat and observe-only telemetry.
-- devices.get_status: safe device health/telemetry.
+## Planned read-only tools
 - homelab.services: allowlisted Docker/service status (never secrets or arbitrary environment dumps).
 - homelab.metrics: CPU, memory, disk and network summaries.
 - tasks.list: task state and recent outcomes.
 - audit.recent: redacted audit events visible to the requesting client.
 
-### Controlled operations, only after policy tests
+## Controlled operations, only after policy tests
 - tasks.propose, tasks.approve, tasks.cancel.
 - files.list, files.read, files.write restricted to explicit workspace roots; write uses preview/diff and approval.
 - terminal.run restricted to named command profiles and sandbox/workspace; no arbitrary root shell.
