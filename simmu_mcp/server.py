@@ -40,7 +40,7 @@ async def simmu_status() -> dict[str, Any]:
     result = {"gateway": "online", "mode": "read_only",
               "mutating_tools_enabled": False, "upstream_api": "unknown"}
     try:
-        token = read_secret("simmu_api_token")
+        token = read_secret("simmu_mcp_api_token")
         async with httpx.AsyncClient(timeout=4.0) as client:
             response = await client.get(f"{api_base}/health",
                 headers={"Authorization": f"Bearer {token}"})
