@@ -142,16 +142,16 @@ private fun SimmuHome(tokenStore: TokenStore) {
         mutableStateOf(context.getSharedPreferences("simmu_voice", Context.MODE_PRIVATE)
             .getBoolean("wake_word_enabled", false))
     }
-    var updateStatus by remember { mutableStateOf("Checking for updatesâ€¦") }
+    var updateStatus by remember { mutableStateOf("Checking for updates...") }
     var availableRelease by remember { mutableStateOf<SimmuRelease?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
     val chatListState = rememberLazyListState()
     DisposableEffect(Unit) {
         fun refreshShizukuStatus() {
             shizukuStatus = when {
-                !Shizuku.pingBinder() -> "Shizuku service not running · start Shizuku and return here"
-                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> "Shizuku connected · permission granted"
-                else -> "Shizuku connected · permission not granted"
+                !Shizuku.pingBinder() -> "Shizuku service not running - start Shizuku and return here"
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> "Shizuku connected - permission granted"
+                else -> "Shizuku connected - permission not granted"
             }
         }
         val binderReceived = Shizuku.OnBinderReceivedListener {
@@ -163,9 +163,9 @@ private fun SimmuHome(tokenStore: TokenStore) {
         val permissionResult = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
             if (requestCode == 4201) {
                 shizukuStatus = if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                    "Shizuku connected · permission granted"
+                    "Shizuku connected - permission granted"
                 } else {
-                    "Shizuku permission denied · no privileged operations enabled"
+                    "Shizuku permission denied - no privileged operations enabled"
                 }
             }
         }
@@ -255,7 +255,7 @@ private fun SimmuHome(tokenStore: TokenStore) {
     fun checkConnection() {
         val token = tokenStore.getToken() ?: return
         busy = true
-        status = "Checking secure connectionâ€¦"
+        status = "Checking secure connection..."
         scope.launch {
             try {
                 status = withContext(Dispatchers.IO) { SimmuApiClient.verifyToken(token) }
@@ -268,14 +268,14 @@ private fun SimmuHome(tokenStore: TokenStore) {
     fun checkForUpdates(silent: Boolean) {
         if (checkingUpdate) return
         checkingUpdate = true
-        if (!silent) updateStatus = "Checking your private release serverâ€¦"
+        if (!silent) updateStatus = "Checking your private release server..."
         scope.launch {
             try {
                 val release = UpdateManager.check(BuildConfig.VERSION_CODE)
                 availableRelease = release
-                updateStatus = if (release == null) "You're up to date Â· v" + BuildConfig.VERSION_NAME
+                updateStatus = if (release == null) "You're up to date | v" + BuildConfig.VERSION_NAME
                     else "Version " + release.versionName + " is available"
-                if (release != null) status = "Update available Â· open Settings"
+                if (release != null) status = "Update available | open Settings"
             } catch (error: Exception) {
                 updateStatus = error.message ?: "Update check unavailable. Make sure Tailscale is connected."
             } finally { checkingUpdate = false }
@@ -315,11 +315,11 @@ private fun SimmuHome(tokenStore: TokenStore) {
         }
         if (token.isNullOrBlank()) {
             messages.add(ChatLine("Simmu", "Connect this phone to your private Simmu server to chat with me. Basic phone controls that do not need the server are still available."))
-            status = "Phone controls available Â· server not connected"
+            status = "Phone controls available | server not connected"
             return
         }
         busy = true
-        status = "Simmu is thinkingâ€¦"
+        status = "Simmu is thinking..."
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -329,7 +329,7 @@ private fun SimmuHome(tokenStore: TokenStore) {
                 messages.add(ChatLine("Simmu", result.text))
                 if (speakNextReply) speakReply(result.text)
                 speakNextReply = false
-                status = "Connected Â· " + result.provider
+                status = "Connected | " + result.provider
             } catch (error: Exception) {
                 messages.add(ChatLine("Connection", error.message ?: "The request failed."))
                 status = "Connection problem"
@@ -352,19 +352,19 @@ private fun SimmuHome(tokenStore: TokenStore) {
                     colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF292929), unselectedTextColor = Color.White, selectedTextColor = Color.White)
                 )
                 NavigationDrawerItem(
-                    label = { Text("âš™   Settings") }, selected = screen == "Settings",
+                    label = { Text("Settings") }, selected = screen == "Settings",
                     onClick = { screen = "Settings"; scope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp),
                     colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = Color(0xFF292929), unselectedTextColor = Color.White, selectedTextColor = Color.White)
                 )
                 Spacer(Modifier.weight(1f))
-                Text("Private Â· Tailscale protected", modifier = Modifier.padding(20.dp), color = Color.Gray, fontSize = 11.sp)
+                Text("Private | Tailscale protected", modifier = Modifier.padding(20.dp), color = Color.Gray, fontSize = 11.sp)
             }
         }
     ) {
         Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
             Row(Modifier.fillMaxWidth().height(54.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = { scope.launch { drawerState.open() } }) { Text("â˜°", color = Color.White, fontSize = 25.sp) }
+                TextButton(onClick = { scope.launch { drawerState.open() } }) { Text("Menu", color = Color.White, fontSize = 16.sp) }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(if (screen == "Chat") "Simmu" else "Settings", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     if (screen == "Chat") Text(status, color = Color(0xFF999999), fontSize = 10.sp, maxLines = 1)
@@ -489,7 +489,7 @@ private fun SimmuHome(tokenStore: TokenStore) {
                         Button(onClick = {
                             if (busy) return@Button
                             busy = true
-                            status = "Pairing securely with your homelabâ€¦"
+                            status = "Pairing securely with your homelab..."
                             scope.launch {
                                 try {
                                     val issuedToken = withContext(Dispatchers.IO) {
@@ -498,7 +498,7 @@ private fun SimmuHome(tokenStore: TokenStore) {
                                     tokenStore.saveToken(issuedToken)
                                     pairingCodeEntry = ""
                                     hasToken = true
-                                    status = "Paired Â· verifying secure connectionâ€¦"
+                                    status = "Paired | verifying secure connection..."
                                     checkConnection()
                                 } catch (error: Exception) {
                                     status = error.message ?: "Pairing failed. Request a fresh code."
@@ -546,7 +546,7 @@ private fun SimmuHome(tokenStore: TokenStore) {
                                 if (line.speaker == "Simmu") {
                                     TextButton(onClick = { speakReply(line.text) },
                                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                                        Text("â–¶  Speak", color = Color(0xFFAAAAAA), fontSize = 11.sp)
+                                        Text("Speak", color = Color(0xFFAAAAAA), fontSize = 11.sp)
                                     }
                                 }
                             }
@@ -559,7 +559,7 @@ private fun SimmuHome(tokenStore: TokenStore) {
 
                 if (attachmentNames.isNotEmpty()) {
                     Column(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                        Text(attachmentNames.joinToString("  Â·  "), color = Color(0xFFBBBBBB), fontSize = 11.sp, maxLines = 2)
+                        Text(attachmentNames.joinToString(" | "), color = Color(0xFFBBBBBB), fontSize = 11.sp, maxLines = 2)
                         Text("Attachments are selected on this device. Secure file upload is not yet supported by the current SIMMU chat API.", color = Color(0xFF888888), fontSize = 10.sp)
                         TextButton(onClick = { selectedAttachments.clear(); attachmentNames = emptyList() }) {
                             Text("Remove attachments", color = Color(0xFFAAAAAA), fontSize = 11.sp)
@@ -567,7 +567,7 @@ private fun SimmuHome(tokenStore: TokenStore) {
                     }
                 }
                 if (speechDraft.isNotBlank()) {
-                    Text("Listening · " + speechDraft, color = Color(0xFFAAAAAA), fontSize = 12.sp,
+                    Text("Listening - " + speechDraft, color = Color(0xFFAAAAAA), fontSize = 12.sp,
                         modifier = Modifier.fillMaxWidth().padding(start = 12.dp, bottom = 4.dp), maxLines = 2)
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp, top = 2.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -614,7 +614,7 @@ private fun SimmuHome(tokenStore: TokenStore) {
                         placeholder = { Text("Message Simmu") }, maxLines = 5, shape = RoundedCornerShape(26.dp))
                     FilledIconButton(onClick = { sendMessage() }, enabled = message.isNotBlank() && !busy,
                         modifier = Modifier.size(48.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFE5E5E5))) {
-                        Text("â†‘", color = Color.Black, fontSize = 22.sp)
+                        Text("Send", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -649,7 +649,7 @@ private fun SettingsScreen(
                 Button(onClick = { onToggleWakeWord(!wakeWordEnabled) }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (wakeWordEnabled) "Turn off Hey Simmu wake word" else "Enable Hey Simmu wake word")
                 }
-                Text(if (wakeWordEnabled) "Wake listener enabled Â· say â€œHey Simmuâ€ or â€œHi Simmuâ€" else "Wake listener is off", color = Color.Gray, fontSize = 11.sp)
+                Text(if (wakeWordEnabled) "Wake listener enabled | say Hey Simmu or Hi Simmu" else "Wake listener is off", color = Color.Gray, fontSize = 11.sp)
             }
         }
         item {
@@ -671,7 +671,7 @@ private fun SettingsScreen(
                     Button(onClick = { onInstallUpdate(available) }, enabled = !checkingUpdate, modifier = Modifier.fillMaxWidth()) { Text("Download, verify & install") }
                 }
                 OutlinedButton(onClick = onCheckUpdates, enabled = !checkingUpdate, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (checkingUpdate) "Checkingâ€¦" else "Check for updates")
+                    Text(if (checkingUpdate) "Checking..." else "Check for updates")
                 }
                 Text("SIMMU downloads the APK over HTTPS, verifies its SHA-256 checksum, then asks Android to install it. Your approval is always required.", color = Color.Gray, fontSize = 11.sp)
             }
