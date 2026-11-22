@@ -1,0 +1,90 @@
+package com.kirxt.simmu
+
+import android.app.Notification
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+class SimmuNotificationListener : NotificationListenerService() {
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName == packageName) return
+        val extras = sbn.notification.extras
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.take(120).orEmpty()
+        val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.take(400).orEmpty()
+        if (title.isBlank() && text.isBlank()) return
+
+        val appName = try {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
+        } catch (_: Exception) { sbn.packageName }
+
+        val previous = try { JSONArray(readEncrypted(this)) } catch (_: Exception) { JSONArray() }
+        val next = JSONArray()
+        next.put(JSONObject().put("app", appName).put("title", title).put("text", text).put("time", sbn.postTime))
+        for (i in 0 until minOf(previous.length(), 9)) next.put(previous.getJSONObject(i))
+        writeEncrypted(this, next.toString())
+    }
+
+    companion object {
+        private const val PREFS = "simmu_notifications"
+        private const val KEY_IV = "latest_iv"
+        private const val KEY_DATA = "latest_data"
+        private const val KEY_ALIAS = "com.kirxt.simmu.notification-cache"
+
+        private fun encryptionKey(): SecretKey {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            generator.init(KeyGenParameterSpec.Builder(
+                KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true).build())
+            return generator.generateKey()
+        }
+
+        private fun writeEncrypted(context: Context, value: String) {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())
+            val encrypted = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                .putString(KEY_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .apply()
+        }
+
+        private fun readEncrypted(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val iv = Base64.decode(prefs.getString(KEY_IV, null) ?: return "[]", Base64.NO_WRAP)
+            val data = Base64.decode(prefs.getString(KEY_DATA, null) ?: return "[]", Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, encryptionKey(), GCMParameterSpec(128, iv))
+            return String(cipher.doFinal(data), StandardCharsets.UTF_8)
+        }
+
+        fun readLatest(context: Context): String {
+            val items = try { JSONArray(readEncrypted(context)) } catch (_: Exception) { JSONArray() }
+            if (items.length() == 0) return "I don't have any saved recent notifications. Enable Notification access and wait for a notification to arrive."
+            val lines = mutableListOf<String>()
+            for (i in 0 until minOf(items.length(), 8)) {
+                val item = items.optJSONObject(i) ?: continue
+                val app = item.optString("app", "An app")
+                val title = item.optString("title", "")
+                val text = item.optString("text", "")
+                lines.add(app + (if (title.isNotBlank()) ", " + title else "") + (if (text.isNotBlank()) ": " + text else ""))
+            }
+            return if (lines.isEmpty()) "There are no readable recent notifications." else "Here are your recent notifications. " + lines.joinToString(". ")
+        }
+    }
+}

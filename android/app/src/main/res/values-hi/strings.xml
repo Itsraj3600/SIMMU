@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Simmu</string>
+    <string name="voice_title">Simmu</string>
+    <string name="voice_ready">तैयार</string>
+    <string name="voice_listening">मैं सुन रही हूँ</string>
+    <string name="voice_prompt">मुझसे कुछ भी पूछें।</string>
+</resources>

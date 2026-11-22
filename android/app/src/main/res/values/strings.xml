@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Simmu</string>
+    <string name="voice_title">Simmu</string>
+    <string name="voice_ready">Ready</string>
+    <string name="voice_listening">I’m listening</string>
+    <string name="voice_prompt">Ask me anything.</string>
+</resources>
