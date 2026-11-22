@@ -1,4 +1,4 @@
-﻿package com.kirxt.simmu
+package com.kirxt.simmu
 
 import android.Manifest
 import android.app.Activity
@@ -409,7 +409,22 @@ private fun SimmuHome(tokenStore: TokenStore) {
                             if (!Shizuku.pingBinder()) {
                                 Toast.makeText(context, "Start Shizuku first, then try again.", Toast.LENGTH_LONG).show()
                             } else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                                Toast.makeText(context, "Simmu already has Shizuku permission.", Toast.LENGTH_SHORT).show()
+                                scope.launch {
+                                    val connectionInfo = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val uid = Shizuku.getUid()
+                                            val selinux = Shizuku.getSELinuxContext() ?: "unknown"
+                                            val api = Shizuku.getVersion()
+                                            "uid=$uid; selinux=$selinux; api=$api"
+                                        }.getOrElse { "ERROR: " + it.javaClass.simpleName + ": " + (it.message ?: "unknown error") }
+                                    }
+                                    shizukuStatus = if (connectionInfo.contains("uid=2000") && connectionInfo.contains("u:r:shell:s0")) {
+                                        "Shizuku connected | shell identity verified | API " + Shizuku.getVersion()
+                                    } else {
+                                        "Permission granted, binder check: " + connectionInfo
+                                    }
+                                    Toast.makeText(context, shizukuStatus, Toast.LENGTH_LONG).show()
+                                }
                             } else if (Shizuku.isPreV11()) {
                                 Toast.makeText(context, "This Shizuku version is too old. Update Shizuku first.", Toast.LENGTH_LONG).show()
                             } else {
