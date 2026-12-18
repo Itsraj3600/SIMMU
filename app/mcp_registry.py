@@ -25,6 +25,17 @@ import tools_storage
 import tools_dev
 import tools_utilities
 import tools_infra
+import oauth_manager
+
+OAUTH_PROVIDER_FOR_MODULE = {
+    "gmail": "google",
+    "google_calendar": "google",
+    "google_contacts": "google",
+    "google_tasks_notes": "google",
+    "google_drive": "google",
+    "microsoft_onedrive": "microsoft",
+    "github": "github",
+}
 
 
 MODULE_DEFINITIONS: list[dict[str, Any]] = [
@@ -449,9 +460,13 @@ def _has_secret(conn: sqlite3.Connection, key_name: str) -> bool:
     return False
 
 
-def _compute_status(conn: sqlite3.Connection, mod: dict[str, Any], enabled: bool) -> str:
+def _compute_status(conn: sqlite3.Connection, mod: dict[str, Any], enabled: bool, oauth_counts: dict[str, int] | None = None) -> str:
     if not enabled:
         return "disabled"
+    provider = OAUTH_PROVIDER_FOR_MODULE.get(mod["id"])
+    if provider and oauth_counts and oauth_counts.get(provider, 0) > 0:
+        n = oauth_counts[provider]
+        return f"Connected ({n} {'account' if n == 1 else 'accounts'})"
     keys = mod.get("config_keys") or []
     if not keys:
         return "connected"
@@ -462,10 +477,12 @@ def _compute_status(conn: sqlite3.Connection, mod: dict[str, Any], enabled: bool
 
 def list_modules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     enabled_map = _get_enabled_map(conn)
+    oauth_counts = oauth_manager.count_by_provider(conn)
     out = []
     for mod in MODULE_DEFINITIONS:
         enabled = enabled_map.get(mod["id"], True)
-        status = _compute_status(conn, mod, enabled)
+        status = _compute_status(conn, mod, enabled, oauth_counts)
+        provider = OAUTH_PROVIDER_FOR_MODULE.get(mod["id"])
         out.append({
             "id": mod["id"],
             "name": mod["name"],
@@ -475,6 +492,7 @@ def list_modules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             "requires_network": mod["requires_network"],
             "tier": mod["tier"],
             "status": status,
+            "connected_accounts": oauth_counts.get(provider, 0) if provider else 0,
             "config_keys": mod["config_keys"],
             "tool_count": len(mod["tools"]),
             "latency_ms": 0,

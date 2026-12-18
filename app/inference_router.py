@@ -88,6 +88,114 @@ def _unpack_call_result(result, default_provider):
 
 ZERO_COST_PROVIDERS = ("gemini", "groq", "openrouter")
 
+FAST_PATH_INTENT_RE = __import__("re").compile(
+    r"\b("
+    r"email|gmail|inbox|mail|calendar|event|meeting|schedule|remind|reminder|task|note|"
+    r"search|google|look\s+up|news|weather|price|stock|crypto|bitcoin|btc|eth|"
+    r"drive|onedrive|file|pdf|paperless|immich|photo|github|repo|commit|pr|workflow|"
+    r"docker|container|homelab|server|systemd|kiratspc|pc|tv|chromecast|adb|shizuku|"
+    r"call|sms|text|telegram|discord|whatsapp|open|launch|restart|reboot|shutdown|"
+    r"http://|https://|www\."
+    r")\b",
+    __import__("re").IGNORECASE,
+)
+
+FAST_PERSONA_PROMPT = (
+    "You are Simmu, Kirat's warm, witty, concise female AI companion. "
+    "Always call him Kirat (never 'jaan' or 'Rajkirat'). "
+    "Match his language (English or Roman Punjabi with feminine grammar for yourself). "
+    "Reply naturally in 1-3 short sentences."
+)
+
+
+def is_casual_fast_path(message: str, has_attachments: bool = False) -> bool:
+    """Return True when a message is short/casual (<= 14 words) with no tool/device/search intent."""
+    if has_attachments:
+        return False
+    text = (message or "").strip()
+    if not text or len(text) > 160:
+        return False
+    words = text.split()
+    if len(words) > 14:
+        return False
+    if FAST_PATH_INTENT_RE.search(text):
+        return False
+    return True
+
+
+def fast_path_chat(
+    *,
+    message: str,
+    history: list[dict],
+    groq_api_key: str = "",
+    gemini_api_key: str = "",
+) -> dict | None:
+    """Sub-1s fast path for casual chat: Groq (llama-3.1-8b-instant / llama-3.3-70b-versatile)
+    first, falling back to Gemini 2.5 Flash with thinkingBudget = 0."""
+    from urllib.request import Request, urlopen
+
+    recent = [
+        {"role": m["role"], "content": str(m.get("content", ""))[:600]}
+        for m in (history or [])[-6:]
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant") and m.get("content")
+    ]
+    if not recent or recent[-1].get("role") != "user":
+        recent.append({"role": "user", "content": message.strip()})
+
+    if groq_api_key:
+        for model in ("llama-3.1-8b-instant", "llama-3.3-70b-versatile"):
+            try:
+                payload = json.dumps({
+                    "model": model,
+                    "messages": [{"role": "system", "content": FAST_PERSONA_PROMPT}] + recent,
+                    "temperature": 0.6,
+                    "max_tokens": 220,
+                }).encode("utf-8")
+                req = Request(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    data=payload,
+                    method="POST",
+                    headers={
+                        "Authorization": f"Bearer {groq_api_key}",
+                        "Content-Type": "application/json",
+                        "User-Agent": "SIMMU-FastPath/1.3",
+                    },
+                )
+                with urlopen(req, timeout=5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    answer = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
+                    if answer:
+                        return {"provider": f"groq:{model}", "answer": answer, "fallback_used": False, "route": "fast_path_groq"}
+            except Exception:
+                continue
+
+    if gemini_api_key:
+        try:
+            contents = [
+                {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+                for m in recent
+            ]
+            payload = json.dumps({
+                "systemInstruction": {"parts": [{"text": FAST_PERSONA_PROMPT}]},
+                "contents": contents,
+                "generationConfig": {
+                    "temperature": 0.6,
+                    "maxOutputTokens": 220,
+                    "thinkingConfig": {"thinkingBudget": 0},
+                },
+            }).encode("utf-8")
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_api_key}"
+            req = Request(url, data=payload, method="POST", headers={"Content-Type": "application/json"})
+            with urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+                answer = "".join(p.get("text", "") for p in parts).strip()
+                if answer:
+                    return {"provider": "gemini:gemini-2.5-flash", "answer": answer, "fallback_used": bool(groq_api_key), "route": "fast_path_gemini"}
+        except Exception:
+            pass
+    return None
+
 
 def resolve_provider_order(provider_override: str | None = None, configured: list[str] | tuple[str, ...] | None = None) -> list[str]:
     """Return ordered list of zero-cost providers honoring explicit user overrides (auto, gemini, groq, openrouter)."""

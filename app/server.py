@@ -26,9 +26,10 @@ import permission_sync
 import device_operations
 from task_engine import initialize as initialize_tasks, create_task, list_tasks, get_task, transition_task, task_events
 from vault_store import initialize as initialize_vault, put_record as put_vault_record, list_records as list_vault_records
-from inference_router import dispatch_chat, RouteError, LOCAL_SYSTEM_PROMPT
+from inference_router import dispatch_chat, RouteError, LOCAL_SYSTEM_PROMPT, is_casual_fast_path, fast_path_chat
 import wajo_fo_mcp
 import mcp_registry
+import oauth_manager
 import web_research
 import cloud_connectors
 import osint_tools
@@ -669,7 +670,7 @@ LOCAL_LLM_PROVIDER = "oneplus_gemma3_4b"
 LOCAL_LLM_URL = os.environ.get("SIMMU_LOCAL_LLM_URL", "http://host.docker.internal:11435").rstrip("/")
 LOCAL_LLM_MODEL = os.environ.get("SIMMU_LOCAL_LLM_MODEL", "simmu-local")
 LOCAL_LLM_TIMEOUT = max(15, min(120, int(os.environ.get("SIMMU_LOCAL_LLM_TIMEOUT", "75") or "75")))
-LOCAL_LLM_ENABLED = os.environ.get("SIMMU_LOCAL_LLM_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off")
+LOCAL_LLM_ENABLED = os.environ.get("SIMMU_LOCAL_LLM_ENABLED", "false").strip().lower() not in ("0", "false", "no", "off")
 _LOCAL_HEALTH_CACHE = {"ts": 0.0, "ok": False, "detail": "unchecked"}
 _LOCAL_HEALTH_LOCK = threading.Lock()
 
@@ -1527,6 +1528,73 @@ class Handler(BaseHTTPRequestHandler):
                 "memory": "sqlite",
             })
             return
+        if path == "/api/oauth/accounts":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    accounts = oauth_manager.list_accounts(conn)
+                    counts = oauth_manager.count_by_provider(conn)
+                finally:
+                    conn.close()
+            self.send_json(200, {"accounts": accounts, "counts": counts})
+            return
+        oauth_start_match = re.fullmatch(r"/api/oauth/(google|microsoft|github)/start", path)
+        if oauth_start_match:
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            prov = oauth_start_match.group(1)
+            if prov == "google":
+                res = oauth_manager.build_google_auth_url()
+            elif prov == "microsoft":
+                res = oauth_manager.build_microsoft_auth_url()
+            else:
+                res = oauth_manager.build_github_auth_url()
+            self.send_json(200, res)
+            return
+        oauth_cb_match = re.fullmatch(r"/api/oauth/(google|microsoft|github)/callback", path)
+        if oauth_cb_match:
+            prov = oauth_cb_match.group(1)
+            code = (query.get("code") or [""])[0]
+            err = (query.get("error") or [""])[0]
+            if err or not code:
+                html = f"<html><body style='background:#0b0c10;color:#f87171;font-family:sans-serif;padding:40px'><h2>{prov.title()} sign-in cancelled</h2><p>{err or 'Missing OAuth code.'}</p></body></html>"
+                data = html.encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    if prov == "google":
+                        res = oauth_manager.exchange_google_code(conn, code)
+                    elif prov == "microsoft":
+                        res = oauth_manager.exchange_microsoft_code(conn, code)
+                    else:
+                        res = oauth_manager.exchange_github_code(conn, code)
+                finally:
+                    conn.close()
+            if res.get("ok"):
+                html = f"<html><body style='background:#0b0c10;color:#34d399;font-family:sans-serif;padding:40px'><h2>{prov.title()} connected!</h2><p>Account: {res.get('email_or_handle')}</p><p>You can return to SIMMU now.</p></body></html>"
+                code_http = 200
+            else:
+                html = f"<html><body style='background:#0b0c10;color:#f87171;font-family:sans-serif;padding:40px'><h2>{prov.title()} sign-in failed</h2><p>{res.get('error')}</p></body></html>"
+                code_http = 400
+            data = html.encode("utf-8")
+            self.send_response(code_http)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if path == "/api/integrations":
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
@@ -2133,6 +2201,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not auth_ok(authorization):
             self.send_json(401, {"error": "unauthorized"})
+            return
+        oauth_del_match = re.fullmatch(r"/api/oauth/accounts/([0-9a-f-]{36})", path)
+        if oauth_del_match:
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    removed = oauth_manager.delete_account(conn, oauth_del_match.group(1))
+                finally:
+                    conn.close()
+            self.send_json(200 if removed else 404, {"removed": bool(removed), "account_id": oauth_del_match.group(1)})
             return
         mem_match = re.fullmatch(r"/api/memory/(\d+)", path)
         if mem_match:
@@ -3883,7 +3964,16 @@ class Handler(BaseHTTPRequestHandler):
             if request_id:
                 wajo_fo_mcp.update_progress(request_id, "Typing reply…", "Writing response")
             try:
-                routed = dispatch_chat(
+                routed = None
+                if not wants_local and not strict_provider and is_casual_fast_path(message.strip()):
+                    routed = fast_path_chat(
+                        message=message.strip(),
+                        history=history,
+                        groq_api_key=(read_secret("groq_api_key") or ""),
+                        gemini_api_key=(read_secret("gemini_api_key") or ""),
+                    )
+                if routed is None:
+                    routed = dispatch_chat(
                     message=message.strip(),
                     history=history,
                     system_prompt=cloud_persona_prompt,

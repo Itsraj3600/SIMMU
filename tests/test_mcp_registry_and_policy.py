@@ -14,6 +14,7 @@ import mcp_registry
 import memory_manager
 import sdcp_policy
 import inference_router
+import oauth_manager
 
 
 class TestMcpRegistryAndPolicy(unittest.TestCase):
@@ -90,6 +91,27 @@ class TestMcpRegistryAndPolicy(unittest.TestCase):
         self.assertEqual(order[0], "openrouter")
         self.assertIn("gemini", order)
         self.assertIn("groq", order)
+
+    def test_casual_fast_path_detection(self) -> None:
+        self.assertTrue(inference_router.is_casual_fast_path("hello"))
+        self.assertTrue(inference_router.is_casual_fast_path("kive o"))
+        self.assertTrue(inference_router.is_casual_fast_path("how r you"))
+        self.assertFalse(inference_router.is_casual_fast_path("check my gmail inbox for invoices"))
+        self.assertFalse(inference_router.is_casual_fast_path("restart docker container on homelab"))
+
+    def test_multi_account_oauth_reflected_in_integrations(self) -> None:
+        oauth_manager.upsert_account(self.conn, "google", "itsraj3600@gmail.com", "Kirat 1", "tok1", "ref1", "gmail", 9999999999.0)
+        oauth_manager.upsert_account(self.conn, "google", "rajkiratsingh555@gmail.com", "Kirat 2", "tok2", "ref2", "gmail", 9999999999.0)
+        oauth_manager.upsert_account(self.conn, "microsoft", "kirat@outlook.com", "Kirat MS", "tok3", "ref3", "Files.ReadWrite", 9999999999.0)
+        oauth_manager.upsert_account(self.conn, "github", "Itsraj3600", "Kirat GH", "tok4", "", "repo", 0.0)
+        mods = {m["id"]: m for m in mcp_registry.list_modules(self.conn)}
+        self.assertEqual(mods["gmail"]["status"], "Connected (2 accounts)")
+        self.assertEqual(mods["google_drive"]["status"], "Connected (2 accounts)")
+        self.assertEqual(mods["microsoft_onedrive"]["status"], "Connected (1 account)")
+        self.assertEqual(mods["github"]["status"], "Connected (1 account)")
+        accounts = oauth_manager.list_accounts(self.conn)
+        self.assertEqual(len(accounts), 4)
+        self.assertTrue(oauth_manager.delete_account(self.conn, accounts[0]["account_id"]))
 
 
 if __name__ == "__main__":
