@@ -1,0 +1,6 @@
+{
+  "name": "Simmu 2.0 — AMOLED UI Redesign",
+  "description": "Flagship pure-black AMOLED and One UI 7 interactive UI redesign prototype for the Simmu Android AI Agent app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
