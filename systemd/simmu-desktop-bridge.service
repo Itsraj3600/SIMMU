@@ -1,0 +1,19 @@
+[Unit]
+Description=Simmu authenticated Desktop Commander bridge
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+WorkingDirectory=/opt/homelab/compose/simmu
+ExecStart=/usr/local/bin/node /opt/homelab/compose/simmu/desktop_bridge.mjs
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/opt/homelab/compose/simmu
+ReadOnlyPaths=/home/kirxt/.local/share/simmu-desktop-commander
+ReadOnlyPaths=/opt/homelab/secrets/simmu/desktop_bridge_token
+PrivateTmp=true
+[Install]
+WantedBy=default.target

@@ -1,0 +1,7 @@
+{
+    "versionName":  "1.2.3",
+    "versionCode":  48,
+    "changelog":  "Simmu v1.2.3: Fixes Simmu Live slow/missing replies by switching primary model to gemini-3.8-live (4x faster), moving audio playback off the WebSocket reader thread, fixing mic echo-gate drift and WakeWord mic handoff, and adding automatic WebSocket reconnect.",
+    "apkUrl":  "https://updates.kirxt.xyz/simmu/simmu-1.2.3.apk",
+    "sha256":  "49d5386263c9e6a1ff03801aed3e77516ad5c8a6538c7ec73c9b0101bcd59e00"
+}

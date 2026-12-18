@@ -1,0 +1,17 @@
+[Unit]
+Description=Simmu Native Maintenance Agent
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/homelab/compose/simmu
+ExecStart=/usr/bin/python3 /opt/homelab/compose/simmu/maintenance_agent.py
+Restart=always
+RestartSec=3
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/homelab/compose/simmu/app /srv/homelab-data/simmu/maintenance-backups
+
+[Install]
+WantedBy=default.target

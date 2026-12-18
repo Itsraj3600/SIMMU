@@ -1,0 +1,21 @@
+[Unit]
+Description=OpenAI Secure MCP Tunnel for Simmu
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/homelab/compose/simmu/tunnel-client
+ExecStart=/opt/homelab/compose/simmu/tunnel-client/bin/tunnel-client run --profile-file /opt/homelab/secrets/simmu/tunnel-client.yaml
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

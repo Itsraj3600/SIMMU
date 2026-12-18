@@ -1,0 +1,12 @@
+[Unit]
+Description=Simmu Homelab Antigravity Task Worker
+After=network-online.target antigravity-cli-daemon.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /home/kirxt/.local/bin/simmu-agy-worker.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
