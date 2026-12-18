@@ -1,0 +1,74 @@
+name: Sync from Google AI Studio
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_branch:
+        description: "Target branch in Itsraj3600/SIMMU to open the sync PR against"
+        required: true
+        default: "android-app"
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_branch }}
+          fetch-depth: 0
+
+      - name: Fetch AI Studio staging repo
+        env:
+          AISTUDIO_SYNC_PAT: ${{ secrets.AISTUDIO_SYNC_PAT }}
+        run: |
+          if [ -z "$AISTUDIO_SYNC_PAT" ]; then
+            echo "::error::Missing AISTUDIO_SYNC_PAT repository secret."
+            exit 1
+          fi
+          rm -rf /tmp/aistudio-sync
+          git clone --depth=1 --branch main \
+            "https://x-access-token:${AISTUDIO_SYNC_PAT}@github.com/Itsraj3600/SIMMU-aistudio-sync.git" \
+            /tmp/aistudio-sync
+
+      - name: Sync files onto chore/aistudio-sync
+        run: |
+          git checkout -B chore/aistudio-sync
+
+          rsync -av --delete \
+            --exclude='.git' \
+            --exclude='.github' \
+            --exclude='local.properties' \
+            --exclude='*.keystore' \
+            --exclude='*.jks' \
+            --exclude='.env*' \
+            /tmp/aistudio-sync/ ./
+
+      - name: Commit, force-push, and open/update PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to sync from Itsraj3600/SIMMU-aistudio-sync."
+            exit 0
+          fi
+
+          git commit -m "chore(simmu): automated sync from AI Studio"
+          git push --force origin chore/aistudio-sync
+
+          gh pr create \
+            --base "$TARGET_BRANCH" \
+            --head chore/aistudio-sync \
+            --title "chore(simmu): automated sync from AI Studio" \
+            --body "Automated sync from \`Itsraj3600/SIMMU-aistudio-sync\` (\`main\`) into \`${TARGET_BRANCH}\`." \
+            || true
