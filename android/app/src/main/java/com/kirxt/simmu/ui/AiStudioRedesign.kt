@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
@@ -691,12 +692,10 @@ private fun AttachGridTile(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SimmuChatActionsSheet(
-    pendingAlerts: Int,
     onNewChat: () -> Unit,
     onShareChat: () -> Unit,
     onExportChat: () -> Unit,
-    onOpenNotifications: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onClearChat: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -729,20 +728,14 @@ fun SimmuChatActionsSheet(
             ChatActionSheetRow(
                 icon = Icons.Rounded.Download,
                 title = "Export chat",
-                subtitle = "Save transcript to clipboard",
+                subtitle = "Save transcript to file",
                 onClick = { onDismiss(); onExportChat() }
             )
             ChatActionSheetRow(
-                icon = Icons.Rounded.Notifications,
-                title = "Notification replies",
-                subtitle = if (pendingAlerts > 0) "$pendingAlerts pending replies" else "All caught up",
-                onClick = { onDismiss(); onOpenNotifications() }
-            )
-            ChatActionSheetRow(
-                icon = Icons.Rounded.Settings,
-                title = "Settings",
-                subtitle = "Theme, offline model, voice & integrations",
-                onClick = { onDismiss(); onOpenSettings() }
+                icon = Icons.Rounded.DeleteOutline,
+                title = "Clear chat",
+                subtitle = "Remove messages from this thread",
+                onClick = { onDismiss(); onClearChat() }
             )
         }
     }

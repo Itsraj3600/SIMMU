@@ -172,7 +172,6 @@ import com.kirxt.simmu.security.CapturesStore
 import com.kirxt.simmu.security.TokenStore
 import com.kirxt.simmu.ui.AutonomousRunnerDialog
 import com.kirxt.simmu.ui.CapturesScreen
-import com.kirxt.simmu.ui.ConnectorsScreen
 import com.kirxt.simmu.ui.IntegrationsManagerScreen
 import com.kirxt.simmu.ui.AgentStepProgressBar
 import com.kirxt.simmu.ui.CollapsibleActionLog
@@ -1080,24 +1079,19 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                 }
 
                 HorizontalDivider(color = SimmuColors.Border, modifier = Modifier.padding(vertical = 6.dp))
+                Text(
+                    "ASSISTANT",
+                    color = Color(0xFF687082),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp)
+                )
                 NavigationDrawerItem(
-                    icon = { Icon(Icons.Rounded.NotificationsNone, contentDescription = null, modifier = Modifier.size(19.dp)) },
-                    label = { Text("Notification Replies", fontSize = 13.sp) },
-                    badge = if (totalPendingAlerts > 0) {
-                        {
-                            Surface(shape = CircleShape, color = SimmuColors.AccentBlue) {
-                                Text(
-                                    "$totalPendingAlerts",
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    } else null,
-                    selected = false,
-                    onClick = { dismissKeyboard(); scope.launch { drawerState.close() }; showNotificationSheet = true },
+                    icon = { Icon(Icons.Rounded.Extension, contentDescription = null, modifier = Modifier.size(19.dp)) },
+                    label = { Text("Integrations", fontSize = 13.sp) },
+                    selected = screen == SimmuScreen.Connectors,
+                    onClick = { dismissKeyboard(); screen = SimmuScreen.Connectors; scope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp).height(44.dp),
                     colors = drawerItemColors
                 )
@@ -1138,6 +1132,15 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                     modifier = Modifier.padding(horizontal = 12.dp).height(44.dp),
                     colors = drawerItemColors
                 )
+                HorizontalDivider(color = SimmuColors.Border, modifier = Modifier.padding(vertical = 6.dp))
+                Text(
+                    "SYSTEM",
+                    color = Color(0xFF687082),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp)
+                )
                 NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.Devices, contentDescription = null, modifier = Modifier.size(19.dp)) },
                     label = { Text("Devices", fontSize = 13.sp) },
@@ -1159,14 +1162,6 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                     label = { Text("Secure Vault", fontSize = 13.sp) },
                     selected = screen == SimmuScreen.Vault,
                     onClick = { dismissKeyboard(); screen = SimmuScreen.Vault; scope.launch { drawerState.close() } },
-                    modifier = Modifier.padding(horizontal = 12.dp).height(44.dp),
-                    colors = drawerItemColors
-                )
-                NavigationDrawerItem(
-                    icon = { Icon(Icons.Rounded.Extension, contentDescription = null, modifier = Modifier.size(19.dp)) },
-                    label = { Text("Integrations", fontSize = 13.sp) },
-                    selected = screen == SimmuScreen.Connectors,
-                    onClick = { dismissKeyboard(); screen = SimmuScreen.Connectors; scope.launch { drawerState.close() } },
                     modifier = Modifier.padding(horizontal = 12.dp).height(44.dp),
                     colors = drawerItemColors
                 )
@@ -1289,15 +1284,6 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                 }
                             }
                         }
-                        // Pen icon right alongside the Bell icon for starting a new chat
-                        IconButton(onClick = { startNewChat() }, modifier = Modifier.size(36.dp)) {
-                            Icon(
-                                Icons.Rounded.Edit,
-                                contentDescription = "New chat",
-                                tint = SimmuColors.TextSecondary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
                         Box {
                             Image(
                                 painterResource(R.drawable.ic_simmu_photo),
@@ -1316,12 +1302,14 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                             )
                             if (showChatActions) {
                                 SimmuChatActionsSheet(
-                                    pendingAlerts = totalPendingAlerts,
                                     onNewChat = { startNewChat() },
                                     onShareChat = { shareChat() },
                                     onExportChat = { exportChat.launch("Simmu-chat.txt") },
-                                    onOpenNotifications = { showNotificationSheet = true },
-                                    onOpenSettings = { screen = SimmuScreen.Settings },
+                                    onClearChat = {
+                                        messages.clear()
+                                        activeServerConversationId = null
+                                        persistActiveSession()
+                                    },
                                     onDismiss = { showChatActions = false }
                                 )
                             }
@@ -1349,7 +1337,6 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                     shizukuConnected = shizukuConnected,
                     shizukuStatus = shizukuStatus,
                     wakeWordEnabled = wakeWordEnabled,
-                    onOpenConnectors = { screen = SimmuScreen.Connectors },
                     onEnableShizuku = {
                         try {
                             if (!Shizuku.pingBinder()) {
@@ -2004,13 +1991,19 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                         }
 
                         if (busy) {
-                            if (!SimmuThemeState.offlineEnabled) {
-                                item {
-                                    AgentStepProgressBar(
-                                        currentStep = liveSteps.size.coerceIn(1, 8),
-                                        maxSteps = 8,
-                                        statusLabel = liveActiveStatus.ifBlank { status },
-                                        onCancel = {
+                            item {
+                                val isOfflineRun = SimmuThemeState.offlineEnabled
+                                AgentStepProgressBar(
+                                    currentStep = liveSteps.size.coerceIn(1, 8),
+                                    maxSteps = 8,
+                                    statusLabel = if (isOfflineRun) "Generating locally on Qwen3-4B…" else liveActiveStatus.ifBlank { status },
+                                    showStepCounter = !isOfflineRun,
+                                    onCancel = {
+                                        if (isOfflineRun) {
+                                            busy = false
+                                            liveSteps = emptyList()
+                                            status = "Local generation cancelled"
+                                        } else {
                                             val tok = tokenStore.getToken().orEmpty()
                                             scope.launch {
                                                 runCatching {
@@ -2022,60 +2015,10 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                                 liveSteps = emptyList()
                                                 status = "Agent run cancelled"
                                             }
-                                        },
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                            item {
-                                // Antigravity-style live step & status tracker
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                    color = SimmuColors.Surface,
-                                    border = BorderStroke(1.dp, SimmuColors.Border),
-                                    shape = RoundedCornerShape(18.dp)
-                                ) {
-                                    Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            CircularProgressIndicator(
-                                                color = SimmuColors.AccentBlue,
-                                                modifier = Modifier.size(15.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                            Spacer(Modifier.width(10.dp))
-                                            Text(
-                                                liveActiveStatus,
-                                                color = SimmuColors.TextPrimary,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
                                         }
-                                        liveSteps.forEach { step ->
-                                            Row(
-                                                modifier = Modifier.padding(start = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                val glyph = when (step.status) {
-                                                    "done" -> "✓"
-                                                    "failed" -> "✕"
-                                                    else -> "●"
-                                                }
-                                                val tint = when (step.status) {
-                                                    "done" -> SimmuColors.Success
-                                                    "failed" -> SimmuColors.Danger
-                                                    else -> SimmuColors.Accent
-                                                }
-                                                Text(glyph, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(
-                                                    step.title,
-                                                    color = if (step.status == "done") SimmuColors.TextMuted else SimmuColors.TextSecondary,
-                                                    fontSize = 12.sp
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                    },
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                )
                             }
                         }
                     }
@@ -2319,7 +2262,6 @@ private fun CleanSettingsScreen(
     shizukuConnected: Boolean,
     shizukuStatus: String,
     wakeWordEnabled: Boolean,
-    onOpenConnectors: () -> Unit,
     onEnableShizuku: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit
 ) {
@@ -2464,32 +2406,6 @@ private fun CleanSettingsScreen(
                             }
                         }
                     )
-                    HorizontalDivider(color = SimmuColors.Border)
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenConnectors() }
-                            .padding(vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f).padding(end = 14.dp)) {
-                            Text("Connectors & Plugins", color = SimmuColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                "Manage Wajo Fo, Tavily, OSINT tools, NumVerify & EXIF",
-                                color = SimmuColors.TextSecondary,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
-                        Icon(
-                            Icons.Rounded.Extension,
-                            contentDescription = "Open Connectors",
-                            tint = SimmuColors.AccentBlue,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
                     HorizontalDivider(color = SimmuColors.Border)
                     val foBridgeEnabled = com.kirxt.simmu.voice.FoNotificationBridgeService.isEnabled(context)
                     var msgReplyEnabled by remember {

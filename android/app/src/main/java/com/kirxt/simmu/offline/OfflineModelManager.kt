@@ -40,12 +40,14 @@ class OfflineModelManager(private val context: Context) {
 
     companion object {
         const val DEFAULT_Q6_K_URL =
-            "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/qwen3-4b-q6_k.gguf"
+            "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q6_K.gguf"
         const val DEFAULT_Q4_K_M_URL =
-            "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/qwen3-4b-q4_k_m.gguf"
+            "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf"
     }
 
     private val client = OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
@@ -84,12 +86,12 @@ class OfflineModelManager(private val context: Context) {
         )
     }
 
-    fun isOnWifi(): Boolean {
+    fun isOnWifi(): Boolean = runCatching {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-    }
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }.getOrDefault(false)
 
     suspend fun downloadModel(
         useQ4Fallback: Boolean = false,
@@ -123,14 +125,23 @@ class OfflineModelManager(private val context: Context) {
             }
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful && resp.code != 206) {
+                    val reason = resp.message.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
                     _state.value = OfflineModelDownloadState(
                         status = ModelDownloadStatus.ERROR,
                         modelFileName = fileName,
-                        message = "Download failed (HTTP ${resp.code})"
+                        message = "Download failed (HTTP ${resp.code}$reason)"
                     )
                     return@withContext false
                 }
-                val body = resp.body ?: return@withContext false
+                val body = resp.body
+                if (body == null) {
+                    _state.value = OfflineModelDownloadState(
+                        status = ModelDownloadStatus.ERROR,
+                        modelFileName = fileName,
+                        message = "Download failed: empty response body"
+                    )
+                    return@withContext false
+                }
                 val contentLength = body.contentLength()
                 val totalBytes = if (resp.code == 206 && contentLength > 0) existingBytes + contentLength else contentLength
 
