@@ -43,7 +43,6 @@ fun IntegrationsManagerScreen(
     offlineEnabled: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val apiClient = remember { SimmuApiClient() }
     val token = remember { tokenStore.getToken().orEmpty() }
     Surface(
         color = Color(0xFF0A0B0E),
@@ -55,7 +54,7 @@ fun IntegrationsManagerScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             IntegrationsManagerSection(
-                apiClient = apiClient,
+                apiClient = SimmuApiClient,
                 token = token,
                 offlineEnabled = offlineEnabled,
                 modifier = Modifier.fillMaxSize()

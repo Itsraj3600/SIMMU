@@ -1775,7 +1775,7 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                             scope.launch {
                                                 try {
                                                     withContext(Dispatchers.IO) {
-                                                        api.confirmAgentAction(tok, foAct.actionId, true)
+                                                        SimmuApiClient.confirmAgentAction(tok, foAct.actionId, true)
                                                     }
                                                     appendMessage(ChatLine("Simmu", "Approved and executed: ${foAct.title}", "Guarded · Executed"))
                                                 } catch (e: Throwable) {
@@ -1790,7 +1790,7 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                             scope.launch {
                                                 runCatching {
                                                     withContext(Dispatchers.IO) {
-                                                        api.confirmAgentAction(tok, foAct.actionId, false)
+                                                        SimmuApiClient.confirmAgentAction(tok, foAct.actionId, false)
                                                     }
                                                 }
                                                 pendingFoAction = null
@@ -2015,7 +2015,7 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                             scope.launch {
                                                 runCatching {
                                                     withContext(Dispatchers.IO) {
-                                                        api.cancelAgentRun(tok, conversationId ?: "active")
+                                                        SimmuApiClient.cancelAgentRun(tok, activeServerConversationId ?: "active")
                                                     }
                                                 }
                                                 busy = false
