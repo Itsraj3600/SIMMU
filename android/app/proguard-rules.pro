@@ -6,3 +6,8 @@
 # Keep Shizuku binder interfaces intact.
 -keep class rikka.shizuku.** { *; }
 -keep class moe.shizuku.** { *; }
+
+# Keep SIMMU offline llama.cpp JNI bridge classes and callbacks intact.
+-keep class com.kirxt.simmu.offline.LlamaNativeBridge { *; }
+-keep class com.kirxt.simmu.offline.LlamaNativeBridge$* { *; }
+-keepclassmembers class com.kirxt.simmu.offline.LlamaNativeBridge { *; }

@@ -196,6 +196,7 @@ import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private val launchLiveTrigger = mutableStateOf(0)
+    private var offlineEngineRef: com.kirxt.simmu.offline.OfflineLlamaEngine? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -204,11 +205,17 @@ class MainActivity : ComponentActivity() {
             launchLiveTrigger.value++
         }
         SimmuThemeState.load(applicationContext)
+        offlineEngineRef = com.kirxt.simmu.offline.OfflineLlamaEngine(applicationContext)
         setContent {
             MaterialTheme(colorScheme = SimmuThemeState.colorScheme()) {
                 SimmuHome(TokenStore(applicationContext), launchLiveTrigger.value)
             }
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        offlineEngineRef?.onTrimMemory(level)
     }
 
     override fun onResume() {
@@ -634,6 +641,36 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                 return
             }
             DeviceActionOutcome.NotLocal -> Unit
+        }
+
+        // Strict Offline Isolation: bypass SimmuApiClient.chat() and all cloud/MCP tools completely
+        if (SimmuThemeState.offlineEnabled) {
+            busy = true
+            status = "Running locally on Qwen3-4B (Offline)"
+            val offlineEngine = com.kirxt.simmu.offline.OfflineLlamaEngine(context)
+            val localMemory = com.kirxt.simmu.data.LocalMemoryStore(context)
+            val memFacts = runCatching {
+                localMemory.searchFacts(text, 5).joinToString("\n") { "- ${it.content}" }
+            }.getOrDefault("")
+            scope.launch {
+                val sb = StringBuilder()
+                try {
+                    offlineEngine.generateStream(text, memFacts).collect { token ->
+                        sb.append(token)
+                    }
+                    val reply = sb.toString().trim().ifBlank { "I couldn't generate an offline response." }
+                    appendMessage(ChatLine("Simmu", reply, "Offline · Qwen3-4B"))
+                    if (speakNextReply) speakReply(reply)
+                    status = "Offline · Ready"
+                } catch (e: Throwable) {
+                    appendMessage(ChatLine("Simmu", "Offline engine error: ${e.message ?: "unknown"}", "Offline"))
+                    status = "Offline error"
+                } finally {
+                    speakNextReply = false
+                    busy = false
+                }
+            }
+            return
         }
 
         if (token.isNullOrBlank()) {

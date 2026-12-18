@@ -14,7 +14,32 @@ import javax.net.ssl.HttpsURLConnection
 
 data class SimmuStep(
     val title: String,
-    val status: String // done | in_progress | pending | failed
+    val status: String, // done | in_progress | pending | failed
+    val toolName: String = "",
+    val argsSummary: String = "",
+    val tier: String = "autonomous",
+    val latencyMs: Long = 0L
+)
+
+data class IntegrationModule(
+    val id: String,
+    val name: String,
+    val category: String,
+    val description: String,
+    val enabled: Boolean,
+    val requiresNetwork: Boolean,
+    val tier: String,
+    val status: String,
+    val configKeys: List<String>,
+    val toolCount: Int,
+    val latencyMs: Int = 0
+)
+
+data class IntegrationTestResult(
+    val ok: Boolean,
+    val id: String,
+    val latencyMs: Int,
+    val detail: String
 )
 
 data class SimmuChatProgress(
@@ -952,6 +977,120 @@ object SimmuApiClient {
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
         return connection
+    }
+
+    fun getIntegrations(token: String): List<IntegrationModule> {
+        val conn = openConnection("/api/integrations", "GET", token)
+        try {
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            val arr = JSONObject(body).optJSONArray("modules") ?: JSONArray()
+            val out = mutableListOf<IntegrationModule>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val keysArr = obj.optJSONArray("config_keys") ?: JSONArray()
+                val keys = (0 until keysArr.length()).map { keysArr.optString(it) }.filter { it.isNotBlank() }
+                out.add(
+                    IntegrationModule(
+                        id = obj.optString("id"),
+                        name = obj.optString("name"),
+                        category = obj.optString("category"),
+                        description = obj.optString("description"),
+                        enabled = obj.optBoolean("enabled", true),
+                        requiresNetwork = obj.optBoolean("requires_network", true),
+                        tier = obj.optString("tier", "autonomous"),
+                        status = obj.optString("status", "connected"),
+                        configKeys = keys,
+                        toolCount = obj.optInt("tool_count", 0),
+                        latencyMs = obj.optInt("latency_ms", 0)
+                    )
+                )
+            }
+            return out
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun toggleIntegration(token: String, moduleId: String, enabled: Boolean): Boolean {
+        val conn = openConnection("/api/integrations/$moduleId/toggle", "POST", token)
+        try {
+            conn.doOutput = true
+            conn.outputStream.use { it.write(JSONObject().put("enabled", enabled).toString().toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            return JSONObject(body).optBoolean("enabled", enabled)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun testIntegration(token: String, moduleId: String): IntegrationTestResult {
+        val conn = openConnection("/api/integrations/$moduleId/test", "POST", token)
+        try {
+            conn.doOutput = true
+            conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            val obj = JSONObject(body)
+            return IntegrationTestResult(
+                ok = obj.optBoolean("ok", false),
+                id = obj.optString("id", moduleId),
+                latencyMs = obj.optInt("latency_ms", 0),
+                detail = obj.optString("detail", "")
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun saveIntegrationConfig(token: String, moduleId: String, config: Map<String, String>): Boolean {
+        val conn = openConnection("/api/integrations/$moduleId/config", "POST", token)
+        try {
+            conn.doOutput = true
+            val cfgJson = JSONObject()
+            config.forEach { (k, v) -> cfgJson.put(k, v) }
+            val payload = JSONObject().put("config", cfgJson).toString()
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            return JSONObject(body).optBoolean("ok", false)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun confirmAgentAction(token: String, actionId: String, approved: Boolean): JSONObject {
+        val conn = openConnection("/api/agent/confirm/$actionId", "POST", token)
+        try {
+            conn.doOutput = true
+            val payload = JSONObject().put("approved", approved).toString()
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            return JSONObject(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun cancelAgentRun(token: String, requestId: String): Boolean {
+        val conn = openConnection("/api/agent/cancel/$requestId", "POST", token)
+        try {
+            conn.doOutput = true
+            conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            return JSONObject(body).optBoolean("cancelled", true)
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun readBody(connection: HttpURLConnection, status: Int): String {
