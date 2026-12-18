@@ -278,7 +278,7 @@ PROVIDERS = {
     },
     "groq": {
         "secret": "groq_api_key",
-        "model": os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b"),
+        "model": os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
     },
     "cloudflare": {
         "secret": "cloudflare_workers_ai_token",
@@ -3094,6 +3094,39 @@ class Handler(BaseHTTPRequestHandler):
                 "persisted": True,
             })
             return
+        # Sub-1s Fast Path for short casual chat (skips all memory scans, tool planning, MCP & progress polling)
+        _fp_req_provider = str(body.get("provider") or "").strip().lower()
+        _fp_mode = str(body.get("mode") or "").strip().lower()
+        if (
+            _fp_req_provider in ("", "auto", "groq")
+            and _fp_mode not in ("deep", "think", "reasoning", "local", "private")
+            and is_casual_fast_path(message.strip(), has_attachments=bool(body.get("images")))
+        ):
+            _fp_history = load_history(conversation_id)[-6:]
+            _fp_routed = fast_path_chat(
+                message=message.strip(),
+                history=_fp_history,
+                groq_api_key=(read_secret("groq_api_key") or ""),
+                gemini_api_key=(read_secret("gemini_api_key") or ""),
+            )
+            if _fp_routed and _fp_routed.get("answer"):
+                _fp_prov_raw = str(_fp_routed.get("provider") or "groq:llama-3.1-8b-instant")
+                _fp_prov, _, _fp_model = _fp_prov_raw.partition(":")
+                _fp_model = _fp_model or "llama-3.1-8b-instant"
+                _fp_answer = _fp_routed["answer"]
+                save_message(conversation_id, "user", message.strip(), None, source_device=chat_source_device)
+                save_message(conversation_id, "assistant", _fp_answer, _fp_model, source_device=chat_source_device)
+                self.send_json(200, {
+                    "conversation_id": conversation_id,
+                    "provider": _fp_prov,
+                    "model": _fp_model,
+                    "response": _fp_answer,
+                    "fallback_used": bool(_fp_routed.get("fallback_used", False)),
+                    "route": _fp_routed.get("route", "fast_path_groq"),
+                    "tools_used": [],
+                    "persisted": True,
+                })
+                return
         preference_text = parse_preference_command(message.strip())
         if preference_text:
             try:
