@@ -1,0 +1,248 @@
+{
+  "version": "1.0.0",
+  "departments": [
+    {
+      "id": "core-intelligence",
+      "name": "Core Intelligence",
+      "skills": [
+        "Advanced reasoning",
+        "Autonomous planning",
+        "Self-awareness",
+        "Self-improvement proposals",
+        "Context management",
+        "Decision intelligence",
+        "Multi-agent coordination",
+        "Uncertainty detection",
+        "Knowledge synthesis",
+        "Task continuity",
+        "Tool selection and routing",
+        "Allowlisted read-only tool execution",
+        "Workflow decomposition"
+      ]
+    },
+    {
+      "id": "personal-companion",
+      "name": "Personal Companion",
+      "skills": [
+        "Persistent contextual memory",
+        "Personality and mood adaptation",
+        "Emotional attunement",
+        "Healthy conversational boundaries",
+        "Proactive check-ins",
+        "Shared lore and preferences",
+        "Multilingual conversation",
+        "Voice identity and cadence",
+        "Companion profile management"
+      ]
+    },
+    {
+      "id": "daily-intelligence",
+      "name": "Daily Intelligence",
+      "skills": [
+        "Daily briefings",
+        "Local clock and date",
+        "Weather and forecasts",
+        "Traffic-aware routing",
+        "Calendar intelligence",
+        "Travel planning",
+        "Location-aware information",
+        "Personal finance assistance",
+        "Shopping research",
+        "Reminders and routines",
+        "Wellness information",
+        "Emergency information assistance",
+        "Document intelligence"
+      ]
+    },
+    {
+      "id": "computer-administration",
+      "name": "Computer Administration",
+      "skills": [
+        "Windows administration",
+        "Linux administration",
+        "PowerShell automation",
+        "Bash automation",
+        "Application control",
+        "File search and organization",
+        "Driver inventory and updates",
+        "Hardware monitoring",
+        "Software lifecycle management",
+        "Backup and recovery",
+        "Remote device administration",
+        "Performance diagnostics",
+        "System event analysis",
+        "Desktop workflow automation"
+      ]
+    },
+    {
+      "id": "networking-homelab",
+      "name": "Networking & Homelab",
+      "skills": [
+        "Network topology discovery",
+        "TCP/IP and subnet management",
+        "VLAN administration",
+        "DHCP administration",
+        "DNS administration",
+        "Firewall configuration review",
+        "VPN and Tailscale management",
+        "Cloudflare Tunnel management",
+        "Reverse proxy management",
+        "Docker administration",
+        "Docker Compose orchestration",
+        "Kubernetes operations",
+        "NAS and storage administration",
+        "Plex and Jellyfin monitoring",
+        "Nextcloud administration",
+        "AdGuard Home and Unbound",
+        "Network performance diagnostics",
+        "Service dependency mapping",
+        "Homelab incident recovery"
+      ]
+    },
+    {
+      "id": "cybersecurity",
+      "name": "Cybersecurity & Digital Defence",
+      "skills": [
+        "Threat intelligence",
+        "Vulnerability management",
+        "SIEM and log analysis",
+        "Incident response",
+        "Digital forensics",
+        "Isolated malware analysis",
+        "Identity and access security",
+        "Active Directory security auditing",
+        "Authorized web security testing",
+        "Network security assessment",
+        "Security hardening",
+        "Security reporting",
+        "Exposure management",
+        "Security control validation",
+        "Ethical penetration testing in authorized labs"
+      ]
+    },
+    {
+      "id": "communications",
+      "name": "Communications & Social Intelligence",
+      "skills": [
+        "Unified inbox",
+        "Contact intelligence",
+        "Message drafting",
+        "Voice-to-message conversion",
+        "Email search and organization",
+        "Email attachment management",
+        "WhatsApp integration where supported",
+        "Telegram messaging and bot workflows",
+        "Instagram integration where supported",
+        "Spam and suspicious-message detection",
+        "Conversation summarization",
+        "Meeting transcription and notes",
+        "Multilingual translation",
+        "Follow-up tracking",
+        "Call workflows through authorized phone bridge"
+      ]
+    },
+    {
+      "id": "development-engineering",
+      "name": "Development & Engineering",
+      "skills": [
+        "Python development",
+        "JavaScript and TypeScript",
+        "C and C++ development",
+        "Rust development",
+        "PowerShell and Bash scripting",
+        "Git and GitHub management",
+        "API development and testing",
+        "Database administration",
+        "Docker application development",
+        "Website development",
+        "Code review",
+        "Automated testing",
+        "Debugging and error analysis",
+        "Technical documentation",
+        "CI/CD pipeline management",
+        "Safe deployment and rollback"
+      ]
+    },
+    {
+      "id": "research-education",
+      "name": "Research & Education",
+      "skills": [
+        "Web research and source verification",
+        "Academic research assistance",
+        "PDF and document analysis",
+        "Spreadsheet analysis",
+        "Technical documentation research",
+        "Personalized learning plans",
+        "Quiz and exam preparation",
+        "English conversation practice",
+        "Technical interview preparation",
+        "Flashcard generation",
+        "Learning progress tracking",
+        "Citation and reference management"
+      ]
+    },
+    {
+      "id": "creative-studio",
+      "name": "Creative Studio",
+      "skills": [
+        "Image generation and editing",
+        "Video editing assistance",
+        "Audio processing",
+        "Music library management",
+        "Voice synthesis",
+        "Presentation creation",
+        "Graphic design",
+        "Social media content planning",
+        "Brand and website design",
+        "Content production workflows"
+      ]
+    },
+    {
+      "id": "business-finance",
+      "name": "Business & Finance",
+      "skills": [
+        "Business planning",
+        "Expense and revenue tracking",
+        "Invoice preparation",
+        "Payroll calculations",
+        "Tax document organization",
+        "Market research",
+        "Customer relationship management",
+        "Appointment scheduling",
+        "Business email workflows",
+        "Sales pipeline tracking",
+        "Business performance reporting",
+        "Side-hustle analysis",
+        "Budget and cash-flow planning"
+      ]
+    },
+    {
+      "id": "advanced-intelligence",
+      "name": "Advanced Intelligence",
+      "skills": [
+        "Situational intelligence",
+        "Predictive maintenance",
+        "Cross-app workflow intelligence",
+        "Personal knowledge graph",
+        "Trust and permission intelligence",
+        "Checkpoint and recovery intelligence",
+        "Skill marketplace and lifecycle",
+        "Smart home and IoT integration",
+        "Proactive monitoring and notifications",
+        "Self-diagnostics and repair planning",
+        "Capability and dependency discovery",
+        "Audit and explainability"
+      ]
+    }
+  ],
+  "implementation_policy": {
+    "default_status": "planned",
+    "status_values": [
+      "available",
+      "in_progress",
+      "planned",
+      "blocked"
+    ],
+    "note": "A catalog entry is a capability target, not proof that the capability is implemented. Status must be updated only after integration and tests."
+  }
+}

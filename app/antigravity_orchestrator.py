@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Simmu Master Infrastructure Knowledge Base & Antigravity (KiratsPC + Homelab) Task Orchestrator."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+import uuid
+from typing import Any
+
+MASTER_INFRA_KNOWLEDGE = r"""
+AUTHORITATIVE INFRASTRUCTURE MAP (Kirat's Ecosystem — 100% verified):
+
+1. HOMELAB (kirxt-homelab · LAN 10.0.0.248 · Tailscale 100.86.4.2 · Linux · 24/7):
+   - Role: Simmu's always-on brain + all self-hosted Docker services.
+   - Local Private AI: OnePlus Nord CE 2 over USB ADB (oneplus-llm.service, http://host.docker.internal:11435/v1, model simmu-local / gemma-3-4b-it-Q4_K_M) for strictly private messages and cloud-outage fallback.
+   - Antigravity on Homelab: /home/kirxt/.local/bin/agy (v1.5.18), daemon antigravity-cli-daemon.service ("Kirat's Homelab"). Headless dispatch: agy -p "<prompt>" --output-format json --mode auto.
+   - Docker compose stacks under /opt/homelab/compose/:
+     * simmu (simmu-api at 100.86.4.2:8787 -> https://simmu.kirxt.xyz: SQLite memory, Wajo Fo MCP, Tavily, Jina, Shift Prep, Watchdog, Audit Log)
+     * plex (network_mode: host, *:32400, HW transcode /dev/dri; movies at /srv/homelab-data/plex/movies, tv/media under /srv/homelab-data/plex/)
+     * immich (immich_server/ml/postgres/redis — contains ~95 photos/videos in album 'simmu' for hologram project, NEVER delete)
+     * nextcloud (cloud.kirxt.xyz + mariadb + redis + cron)
+     * paperless (document OCR archive + postgres + redis — distinct from Stirling-PDF)
+     * stirling-pdf (pdf.kirxt.xyz, 127.0.0.1:8082)
+     * movie-bot + telegram-api (nightly cache cleanup cron at 00:00 America/Toronto)
+     * qbittorrent, adguardhome (DNS 10.0.0.248:53), homepage (homelab.kirxt.xyz), dozzle (logs.kirxt.xyz), uptime-kuma, portainer (Tailscale Serve https://kirxt-homelab.taila2789c.ts.net:443 -> 127.0.0.1:9443), kirxt-updates, human-override.
+   - Host services: openvpn-client@portmap.service (tun0 10.9.87.214 -> Itsraj3600-55539.portmap.host:55539 -> :32400), cloudflared.service, tailscaled.service, kirxt-homelab-bot.service (+ weekly Sunday 09:00 report timer), smartmontools, chrome-remote-desktop.
+   - CRITICAL PLEX & HOMELAB FRAGILE RULES (NEVER BREAK):
+     1) NEVER revert Plex from network_mode: host to Docker bridge.
+     2) NEVER stop/disable/re-route openvpn-client@portmap.service (tun0) or make it the default gateway (split-routed; default stays on enp1s0 10.0.0.1).
+     3) NEVER strip customConnections or LanNetworksBandwidth in Plex Preferences.xml (always stop Plex before editing Preferences.xml).
+     4) Ignore Plex's red "Not available outside your network" badge (it probes Rogers WAN IP, while Portmap direct HTTPS works).
+     5) NEVER proxy Plex video through Cloudflare Tunnel.
+     6) No automated off-site backup exists yet (flag this if asked about backups).
+
+2. KIRATS PC (Windows 11 ASUS Vivobook):
+   - Role: Simmu's app builder, Android Studio/Gradle/ADB host, and Windows desktop voice client.
+   - Antigravity IDE runs locally on KiratsPC.
+   - Projects:
+     * Simmu-Android (D:\Projects\Android-Studio\Simmu-Android — Kotlin/Compose, signed with C:\Users\Kirat\.simmu-keys\simmu-release.p12, deployed via ADB USB or wireless to Galaxy S24).
+     * Simmu-PC (C:\Users\Kirat\.gemini\antigravity\scratch\Simmu-PC — local sherpa-onnx wake word, AMOLED mic orb popup, QuickDesk).
+     * Other repos in D:\Projects\* and C:\Users\Kirat\Documents\GitHub\*.
+
+3. GALAXY S24 (Android 15 / One UI):
+   - Role: Simmu's mobile voice & phone-control body (offline sherpa-onnx wake word, bottom-half lock-screen sheet, Gemini Live, SimmuUiAgentService Accessibility, FoNotificationBridgeService for @hey_fo_bot + WhatsApp/Telegram direct replies, AES-256-GCM biometric Vault, Shizuku).
+
+ROUTING & AUTONOMY RULE FOR ANTIGRAVITY ORCHESTRATION:
+- Normal / read-only / inspection / listing / status tasks on HOMELAB or KIRATSPC run AUTOMATICALLY without asking Kirat for permission.
+- ONLY destructive or important/high-impact actions (delete/wipe/format, restart/stop/shutdown/reboot, credential/firewall/VPN/registry mutations, or code/APK builds & deployments) require Kirat's confirmation.
+- Route to HOMELAB Antigravity for: Docker containers, Plex, Immich, Nextcloud, Paperless, Stirling-PDF, AdGuard, Movie Bot, qBittorrent, Cloudflare/Tailscale/VPN, cron/backups, or simmu-api backend-only changes.
+- Route to KIRATSPC Antigravity for: Simmu Android app UI/features/APK builds, Simmu-PC desktop client, iOS app builds, Windows files/processes on KiratsPC, or cross-stack features needing an Android APK update.
+""".strip()
+
+AGY_TASK_PATTERN = re.compile(
+    r"\b("
+    r"tell\s+antigravity|ask\s+antigravity|dispatch\s+to\s+antigravity|send\s+to\s+antigravity|"
+    r"add\s+(?:a\s+|an\s+)?(?:new\s+)?feature|update\s+simmu|build\s+(?:a|an)\s+(?:new\s+)?(?:simmu\s+)?(?:apk|update|feature|fix)|"
+    r"post\s+(?:an?\s+)?update|push\s+(?:an?\s+)?update|fix\s+this\s+(?:bug|error|issue|popup)|"
+    r"not\s+getting\s+closed|should\s+be\s+able\s+to|should\s+also\s+show|"
+    r"fix\s+(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|portainer|homelab|cloudflare|tailscale|simmu\s+app|simmu\s+android|simmu\s+pc)|"
+    r"troubleshoot\s+(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|homelab|simmu)|"
+    r"(?:check|list|get|show|count|inspect|find|read|see|puch|puchna|puchh|dss|dass|dekh|dekhna|bata|batao)\s+.{0,55}\b(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|portainer|homelab|docker|containers?|kirats?\s*pc|my\s+pc|my\s+server|movies?|storage|disk\s+space)\b|"
+    r"\b(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|portainer|homelab|docker|containers?|kirats?\s*pc)\b.{0,55}\b(?:check|list|status|movies?|storage|space|size|puch|puchna|puchh|dss|dass|dekh|dekhna|bata|batao|kinniya|kinne|kitni|kitne|pull|fetch|kidda|ki\s+chal)\b|"
+    r"how\s+many\s+.{0,45}\b(?:plex|immich|nextcloud|paperless|homelab|docker|containers?|kirats?\s*pc)\b|"
+    r"(?:restart|stop|start|reboot|shutdown|delete|remove|prune|upgrade|install)\s+.{0,35}\b(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|container|homelab|kirats?\s*pc|server|service)\b"
+    r")\b",
+    re.IGNORECASE,
+)
+
+KIRATSPC_HINT_PATTERN = re.compile(
+    r"\b(android|apk|s24|galaxy|simmu\s+app|ui|button|screen|settings|vault|wake\s*word|simmu[\s-]pc|kirats?\s*pc|my\s+pc|windows|ios|iphone|build\s+(?:a|an)\s+update|popup|thumbnail|screenshot|paste|swipe)\b",
+    re.IGNORECASE,
+)
+
+# Destructive or important/high-impact actions that MUST ask Kirat for confirmation.
+# Everything else (normal checks, lists, counts, status, read-only queries, inspections)
+# is auto-dispatched immediately without asking permission.
+DESTRUCTIVE_OR_IMPORTANT_RULES = (
+    (
+        re.compile(r"\b(delete|remove|rm\s+-|wipe|format|erase|purge|drop\s+table|truncate|destroy|uninstall|prune|clear\s+all)\b", re.IGNORECASE),
+        "destructive_or_data_loss",
+    ),
+    (
+        re.compile(r"\b(shutdown|shut\s+down|reboot|power\s*off|restart|stop\s+(?:the\s+)?(?:container|service|plex|immich|nextcloud|vpn|homelab|docker|server)|kill\s+(?:process|service|container)|disable\s+(?:service|firewall|vpn))\b", re.IGNORECASE),
+        "service_or_power_impact",
+    ),
+    (
+        re.compile(r"\b(password|secret|api\s*key|ssh\s*key|token|firewall|ufw|iptables|chmod|chown|sudo|registry|openvpn|portmap|preferences\.xml|revoke|factory\s+reset)\b", re.IGNORECASE),
+        "security_or_system_config",
+    ),
+    (
+        re.compile(r"\b(deploy|push\s+(?:an?\s+)?update|post\s+(?:an?\s+)?update|release|build\s+(?:a|an)\s+(?:new\s+)?(?:simmu\s+)?(?:apk|update|feature|fix)|update\s+simmu|add\s+(?:a\s+|an\s+)?(?:new\s+)?feature|apt\s+upgrade|flash|migrate|install\s+)\b", re.IGNORECASE),
+        "code_build_or_deployment",
+    ),
+)
+
+
+FOLLOWUP_RETRY_PATTERN = re.compile(
+    r"\b("
+    r"dubara|dobara|phir\s+to|fer\s+to|again|retry|re-?pull|pull\s+(?:those|that|oh|the)\s+details?|"
+    r"hje\s+nhi\s+aaya|haje\s+nahi|not\s+yet|still\s+waiting|fetch\s+(?:it|them|those)\s+again|"
+    r"check\s+(?:it\s+)?again|do\s+it\s+again|try\s+again|pull\s+kr|pull\s+kar|puch\s+k\s+dss|puch\s+ke\s+dass|dekh\s+k\s+dss|dekh\s+ke\s+dass|plex\s+da\s+hi\s+puchna|(?:ohdia|uhdi|usdi|ohdi|ohna|movies?|list|size|storage).{0,35}(?:list|size|dssi|dass|dss|dekh|bata)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+HOMELAB_OR_PC_TOPIC_PATTERN = re.compile(
+    r"\b(plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|portainer|homelab|docker|containers?|kirats?\s*pc|my\s+pc|my\s+server|movies?|storage|disk\s+space)\b",
+    re.IGNORECASE,
+)
+
+
+def is_antigravity_followup(message: str, history: list[dict] | None) -> tuple[bool, str]:
+    """If the user asks to re-pull/retry details from a recent Homelab/PC task in history,
+    carry forward that original request so Simmu actually executes it instead of hallucinating.
+    """
+    msg = (message or "").strip()
+    if not msg or not FOLLOWUP_RETRY_PATTERN.search(msg):
+        return False, ""
+    if not isinstance(history, list) or not history:
+        return False, ""
+    # Look back across the last 8 messages for a recent user request about homelab/PC
+    for item in reversed(history[-8:]):
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        prev = str(item.get("content") or "").strip()
+        if not prev or prev == msg:
+            continue
+        if is_antigravity_task(prev) or HOMELAB_OR_PC_TOPIC_PATTERN.search(prev):
+            combined = f"{prev}\n\n[Follow-up from Kirat]: {msg}"
+            return True, combined
+    return False, ""
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS antigravity_jobs (
+            job_id TEXT PRIMARY KEY,
+            target TEXT NOT NULL,
+            title TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            status TEXT DEFAULT 'pending_approval',
+            result_summary TEXT DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(antigravity_jobs)").fetchall()}
+    if "conversation_id" not in cols:
+        conn.execute("ALTER TABLE antigravity_jobs ADD COLUMN conversation_id TEXT DEFAULT ''")
+    if "request_id" not in cols:
+        conn.execute("ALTER TABLE antigravity_jobs ADD COLUMN request_id TEXT DEFAULT ''")
+    if "progress_note" not in cols:
+        conn.execute("ALTER TABLE antigravity_jobs ADD COLUMN progress_note TEXT DEFAULT ''")
+    conn.commit()
+
+
+
+EXPLICIT_AGY_PATTERN = re.compile(
+    r"\b(tell\s+antigravity|ask\s+antigravity|dispatch\s+to\s+antigravity|send\s+to\s+antigravity)\b",
+    re.IGNORECASE,
+)
+
+def is_explicit_antigravity_request(message: str) -> bool:
+    return bool(EXPLICIT_AGY_PATTERN.search(message or ""))
+
+def is_antigravity_task(message: str) -> bool:
+    return bool(AGY_TASK_PATTERN.search(message or ""))
+
+
+def requires_confirmation(message: str) -> tuple[bool, str]:
+    """Return (True, reason) ONLY for destructive or important/high-impact tasks.
+    Normal read-only / inspection / listing / status tasks return (False, 'safe_autonomous_task').
+    """
+    text = (message or "").strip()
+    for pattern, reason in DESTRUCTIVE_OR_IMPORTANT_RULES:
+        if pattern.search(text):
+            return True, reason
+    return False, "safe_autonomous_task"
+
+
+def choose_target_machine(message: str) -> str:
+    if KIRATSPC_HINT_PATTERN.search(message or ""):
+        return "kirats_pc"
+    return "homelab"
+
+
+def create_job(
+    conn: sqlite3.Connection,
+    target: str,
+    title: str,
+    prompt: str,
+    status: str = "queued",
+    conversation_id: str = "",
+    request_id: str = "",
+) -> dict[str, Any]:
+    job_id = str(uuid.uuid4())
+    now = time.time()
+    conn.execute(
+        """
+        INSERT INTO antigravity_jobs (job_id, target, title, prompt, status, result_summary, created_at, updated_at, conversation_id, request_id, progress_note)
+        VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, '')
+        """,
+        (job_id, target, title[:120], prompt[:6000], status, now, now, (conversation_id or "")[:120], (request_id or "")[:120]),
+    )
+    conn.commit()
+    return {
+        "job_id": job_id,
+        "target": target,
+        "title": title,
+        "prompt": prompt,
+        "status": status,
+        "conversation_id": conversation_id or "",
+        "request_id": request_id or "",
+    }
+
+
+def get_job(conn: sqlite3.Connection, job_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        """
+        SELECT job_id, target, title, status, result_summary, conversation_id, request_id, progress_note, created_at, updated_at
+        FROM antigravity_jobs WHERE job_id = ?
+        """,
+        (job_id,),
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "job_id": row[0],
+        "target": row[1],
+        "title": row[2],
+        "status": row[3],
+        "result_summary": row[4] or "",
+        "conversation_id": row[5] or "",
+        "request_id": row[6] or "",
+        "progress_note": row[7] or "",
+        "created_at": float(row[8]),
+        "updated_at": float(row[9]),
+    }
+
+
+def update_job_progress(conn: sqlite3.Connection, job_id: str, note: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT request_id, target, title FROM antigravity_jobs WHERE job_id = ?", (job_id,)).fetchone()
+    if not row:
+        return None
+    conn.execute(
+        "UPDATE antigravity_jobs SET progress_note = ?, updated_at = ? WHERE job_id = ?",
+        ((note or "")[:300], time.time(), job_id),
+    )
+    conn.commit()
+    return {"job_id": job_id, "request_id": row[0] or "", "target": row[1], "title": row[2], "progress_note": (note or "")[:300]}
+
+
+def claim_next_job(conn: sqlite3.Connection, target: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        """
+        SELECT job_id, target, title, prompt, conversation_id FROM antigravity_jobs
+        WHERE target = ? AND status = 'queued'
+        ORDER BY created_at ASC LIMIT 1
+        """,
+        (target,),
+    ).fetchone()
+    if not row:
+        return None
+    job_id, tgt, title, prompt, conv_id = row
+    conn.execute(
+        "UPDATE antigravity_jobs SET status = 'running', updated_at = ? WHERE job_id = ?",
+        (time.time(), job_id),
+    )
+    conn.commit()
+    return {"job_id": job_id, "target": tgt, "title": title, "prompt": prompt, "conversation_id": conv_id or ""}
+
+
+def complete_job(conn: sqlite3.Connection, job_id: str, ok: bool, summary: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT target, title, conversation_id FROM antigravity_jobs WHERE job_id = ?",
+        (job_id,),
+    ).fetchone()
+    cur = conn.execute(
+        "UPDATE antigravity_jobs SET status = ?, result_summary = ?, updated_at = ? WHERE job_id = ?",
+        ("done" if ok else "failed", summary[:4000], time.time(), job_id),
+    )
+    conn.commit()
+    if cur.rowcount <= 0 or not row:
+        return None
+    return {"job_id": job_id, "target": row[0], "title": row[1], "conversation_id": row[2] or ""}
+
+
+def list_jobs(conn: sqlite3.Connection, limit: int = 15) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT job_id, target, title, status, result_summary, created_at, updated_at FROM antigravity_jobs ORDER BY created_at DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [
+        {
+            "job_id": r[0], "target": r[1], "title": r[2], "status": r[3],
+            "result_summary": r[4], "created_at": float(r[5]), "updated_at": float(r[6]),
+        }
+        for r in rows
+    ]

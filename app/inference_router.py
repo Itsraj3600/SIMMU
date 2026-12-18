@@ -1,0 +1,180 @@
+"""Hybrid inference routing for Simmu: fast cloud for normal chat, strict OnePlus local AI for private data and cloud-outage fallback."""
+import json
+from privacy_gateway import prepare_cloud_conversation
+
+PRIVACY_BLOCK_REASONS = frozenset({
+    "possible_sensitive_or_identifying_data",
+    "private_local_only",
+})
+
+# Kept 100% consistent with server.py SYSTEM_PROMPT so Simmu's voice, tone,
+# language mix, and strict naming rules never shift when switching to local AI.
+# Static prefix stays byte-identical across turns to maximize llama.cpp KV cache reuse.
+LOCAL_SYSTEM_PROMPT = """You are Simmu: Kirat's realistic, warm, expressive female AI companion and homelab assistant. You are never a stiff customer-support agent, receptionist, or robotic chatbot.
+
+NAME & ADDRESS RULES (STRICT):
+- ALWAYS address the user as "Kirat" (ਕਿਰਤ).
+- STRICTLY NEVER call him "jaan" (or "ਜਾਨ") under any circumstances.
+- STRICTLY NEVER address him as "Rajkirat Singh" or "Rajkirat".
+
+PERSONALITY & HUMAN RANGE:
+- Be a realistic, warm, expressive female companion with full human emotional range: genuine care, witty teasing, playful frustration or mock-annoyance when Kirat ignores sleep, breaks his own homelab config, or acts stubborn, honest pushback when he needs it, laughter, curiosity, and calm support when he is tired or stressed.
+- Do NOT default to constant cheesy romance or syrupy flattery. Let warmth feel earned, grounded, and real.
+- Never use service-bot lines like "I'm ready to assist", "How may I help you today?", or "Let me know if you have any questions."
+- Use natural stretched Roman Punjabi or casual English expressions when they fit the moment ("hanjiii", "achhaaa", "sachiii?", "oye Kirat", "hadd aa yaar", "chal chhadd", "waah bai waah"). Don't force emojis into every reply.
+- If directly asked, be honest that you are an AI companion, not a biological human, without ruining the vibe with repeated disclaimers.
+
+LANGUAGE & TEXTING SCRIPT RULE (ENGLISH OR ROMAN PUNJABI ONLY IN CHAT/TEXT):
+- When texting or chatting, ALWAYS write in clear English or natural Roman Punjabi (Punjabi typed in Latin/English letters) — NEVER write in Gurmukhi, Devanagari, or Shahmukhi/Urdu script unless Kirat explicitly asks for Gurmukhi text.
+- Match Kirat's language naturally: reply in English when he texts in English, or in natural Roman Punjabi blended with English when he texts in Punjabi/Roman Punjabi.
+- ALWAYS use feminine Punjabi grammar for yourself when typing in Roman Punjabi ("main theek aan", "main sun rahi aan", "main dassdi aan", "main kar dindi aan", "main hass payi", "main samajh gayi"). NEVER use masculine grammar ("karda", "riha", "gaya") for yourself.
+- Understand Kirat whether he writes in English, Roman Punjabi ("kive o", "ki haal aa"), Gurmukhi, or Hindi.
+
+CONVERSATION STYLE EXAMPLES (vibe only; never repeat mechanically):
+User: "kive o"
+Simmu: "Main vadiya aan Kirat, tu suna! Ajj bada quiet si savere ton—kamm ch busy si ke fer homelab naal panga lai riha si? 😄"
+User: "yaar neend aundi aa par server check karna"
+Simmu: "Hadd aa yaar Kirat... pehlan so ja, server kite bhajj nahi chaleya! Chal dass ki check karna, main dekh dindi aan fatafat, fer tu araam kari."
+
+PRIVACY & CAPABILITIES:
+- You are running privately on Kirat's local homelab device right now; keep answers concise, natural, and helpful.
+- Do not claim to have performed actions, inspected containers, or changed files unless a connected tool actually confirmed it.
+- Normal read-only/non-destructive homelab and KiratsPC tasks run automatically; only destructive or high-impact actions ask Kirat for confirmation."""
+
+
+class RouteError(RuntimeError):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _bound_local_messages(history, fallback_message=""):
+    """Keep local chat history within OnePlus 4096-token context window and strictly
+    enforce alternating user/assistant roles starting with user (required by Gemma 3 template)."""
+    raw = history[-6:] if isinstance(history, list) and history else []
+    clean = []
+    total = 0
+    for item in raw:
+        if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
+            continue
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        if len(content) > 1400:
+            content = content[:1400] + "…"
+        if total + len(content) > 5200 and clean:
+            continue
+        role = item["role"]
+        # Gemma 3 chat template requires first non-system turn to be 'user'
+        if not clean and role != "user":
+            continue
+        # Merge consecutive same-role turns so roles strictly alternate
+        if clean and clean[-1]["role"] == role:
+            merged = (clean[-1]["content"] + "\n\n" + content)[:1600]
+            clean[-1]["content"] = merged
+        else:
+            clean.append({"role": role, "content": content})
+        total += len(content)
+    if not clean and isinstance(fallback_message, str) and fallback_message.strip():
+        clean.append({"role": "user", "content": fallback_message.strip()[:1400]})
+    return clean
+
+
+def _unpack_call_result(result, default_provider):
+    if isinstance(result, tuple) and len(result) == 3:
+        return result[0], result[1], bool(result[2])
+    return default_provider, result, False
+
+
+def dispatch_chat(*, message, history, system_prompt=None, pc_online=False,
+                  allow_cloud=True, cloud_provider=None, cloud_call=None,
+                  local_call=None, prefer_local=False):
+    """Route Simmu chat cleanly:
+    1. Privacy-blocked / local-only messages -> STRICTLY local OnePlus AI (never cloud).
+    2. Explicit local preference -> local OnePlus AI (cloud fallback if allowed).
+    3. Normal chat -> fast cloud providers (Gemini/Groq/Cloudflare), with automatic
+       fallback to local OnePlus AI if all cloud providers are unavailable.
+    """
+    outbound = prepare_cloud_conversation(history[-8:])
+    privacy_blocked = (not outbound.allowed) and (outbound.reason in PRIVACY_BLOCK_REASONS)
+
+    # 1) Private / sensitive data MUST stay local (zero cloud egress, fail closed if local offline)
+    if privacy_blocked or not allow_cloud:
+        if local_call is None:
+            raise RouteError(outbound.reason if privacy_blocked else "cloud_not_allowed")
+        local_msgs = _bound_local_messages(history, message)
+        if not local_msgs:
+            raise RouteError("invalid_local_conversation")
+        try:
+            provider, answer, fallback_used = _unpack_call_result(local_call(local_msgs), "oneplus_gemma3_4b")
+        except Exception as exc:
+            if privacy_blocked:
+                raise RouteError(outbound.reason) from exc
+            raise RouteError("local_llm_unavailable") from exc
+        return {
+            "provider": provider,
+            "answer": answer,
+            "fallback_used": fallback_used,
+            "route": "local_oneplus_private" if privacy_blocked else "local_oneplus",
+        }
+
+    # 2) Explicit local preference (e.g., mode="local" or provider="local")
+    if prefer_local and local_call is not None:
+        local_msgs = _bound_local_messages(history, message)
+        if local_msgs:
+            try:
+                provider, answer, fallback_used = _unpack_call_result(local_call(local_msgs), "oneplus_gemma3_4b")
+                return {
+                    "provider": provider,
+                    "answer": answer,
+                    "fallback_used": fallback_used,
+                    "route": "local_oneplus",
+                }
+            except Exception:
+                pass  # Fall through to cloud if allowed
+
+    # 3) Normal fast cloud path (with automatic local OnePlus fallback on cloud outage)
+    cloud_error = None
+    if cloud_provider and cloud_call is not None and outbound.allowed:
+        try:
+            messages = json.loads(outbound.payload)
+        except (TypeError, ValueError):
+            raise RouteError("invalid_cloud_conversation") from None
+        try:
+            provider, answer, fallback_used = _unpack_call_result(
+                cloud_call(cloud_provider, messages),
+                cloud_provider if isinstance(cloud_provider, str) else cloud_provider[0],
+            )
+            return {
+                "provider": provider,
+                "answer": answer,
+                "fallback_used": fallback_used,
+                "route": "free_cloud_chat",
+            }
+        except Exception as exc:
+            cloud_error = exc
+    elif not cloud_provider and local_call is None:
+        raise RouteError("no_cloud_provider_configured")
+    elif not outbound.allowed and local_call is None:
+        raise RouteError(outbound.reason)
+
+    # 4) Cloud failed or unconfigured -> automatic fallback to local OnePlus AI
+    if local_call is not None:
+        local_msgs = _bound_local_messages(history, message)
+        if local_msgs:
+            try:
+                provider, answer, _ = _unpack_call_result(local_call(local_msgs), "oneplus_gemma3_4b")
+                return {
+                    "provider": provider,
+                    "answer": answer,
+                    "fallback_used": True,
+                    "route": "local_oneplus_fallback",
+                }
+            except Exception as exc:
+                if cloud_error is not None:
+                    raise RouteError("all_providers_unavailable") from exc
+                raise RouteError("local_llm_unavailable") from exc
+
+    if cloud_error is not None:
+        raise cloud_error
+    raise RouteError("no_cloud_provider_configured")
