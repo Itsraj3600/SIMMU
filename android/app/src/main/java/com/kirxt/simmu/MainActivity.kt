@@ -181,8 +181,8 @@ import com.kirxt.simmu.ui.NotificationRepliesSheet
 import com.kirxt.simmu.ui.PermissionsApprovalsScreen
 import com.kirxt.simmu.ui.ScheduledTasksScreen
 import com.kirxt.simmu.ui.AiStudioSettingsSection
-import com.kirxt.simmu.ui.AiStudioWebViewHost
 import com.kirxt.simmu.ui.SimmuColorScheme
+import com.kirxt.simmu.ui.SimmuModelRouterSheet
 import com.kirxt.simmu.ui.SimmuThemeState
 import com.kirxt.simmu.ui.SimmuColors
 import com.kirxt.simmu.ui.VaultScreen
@@ -206,16 +206,7 @@ class MainActivity : ComponentActivity() {
         SimmuThemeState.load(applicationContext)
         setContent {
             MaterialTheme(colorScheme = SimmuThemeState.colorScheme()) {
-                val tokenStore = remember { TokenStore(applicationContext) }
-                var useNativeUi by remember { mutableStateOf(false) }
-                if (useNativeUi || launchLiveTrigger.value > 0) {
-                    SimmuHome(tokenStore, launchLiveTrigger.value)
-                } else {
-                    AiStudioWebViewHost(
-                        tokenStore = tokenStore,
-                        onOpenNative = { useNativeUi = true }
-                    )
-                }
+                SimmuHome(TokenStore(applicationContext), launchLiveTrigger.value)
             }
         }
     }
@@ -1204,31 +1195,15 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                 )
                             }
                         }
-                        DropdownMenu(expanded = showProviderMenu, onDismissRequest = { showProviderMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(if (selectedMode == "fast") "Mode: Fast ✓ (tap for Reasoning)" else "Mode: Reasoning ✓ (tap for Fast)") },
-                                onClick = {
-                                    selectedMode = if (selectedMode == "fast") "reasoning" else "fast"
-                                    showProviderMenu = false
-                                }
+                        if (showProviderMenu) {
+                            SimmuModelRouterSheet(
+                                selectedProvider = selectedProvider,
+                                onSelectProvider = {
+                                    selectedProvider = it
+                                    selectedMode = if (SimmuThemeState.speedId == "fast") "fast" else "reasoning"
+                                },
+                                onDismiss = { showProviderMenu = false }
                             )
-                            HorizontalDivider(color = SimmuColors.Border)
-                            listOf(
-                                "auto" to "Auto",
-                                "gemini" to "Gemini 3.8 Flash",
-                                "gemini_hydrogen" to "Gemini 4 Hydrogen",
-                                "nvidia" to "NVIDIA NIM (Nemotron 3.5)",
-                                "groq" to "Groq",
-                                "cloudflare" to "Cloudflare",
-                                "mistral" to "Mistral Large 4",
-                                "zai" to "GLM-5.3-Flash",
-                                "stepfun" to "Step 5 Preview"
-                            ).forEach { (p, label) ->
-                                DropdownMenuItem(
-                                    text = { Text("Provider: $label${if (selectedProvider == p) " ✓" else ""}") },
-                                    onClick = { selectedProvider = p; showProviderMenu = false }
-                                )
-                            }
                         }
                     }
                 } else {

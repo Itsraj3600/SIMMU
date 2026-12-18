@@ -19,74 +19,77 @@ enum class SimmuAccentPreset(
     val accentBorder: Color,
     val onAccent: Color
 ) {
-    SAPPHIRE(
-        id = "sapphire",
-        label = "One UI Ice Sapphire",
-        subtitle = "Pure AMOLED black with crisp cool blue accent",
-        accent = Color(0xFF5B95FF),
-        accentSecondary = Color(0xFFA8C7FA),
-        accentTertiary = Color(0xFF7FD1AE),
-        accentSoft = Color(0x245B95FF),
-        accentBorder = Color(0x575B95FF),
-        onAccent = Color(0xFF060A14)
-    ),
-    OBSIDIAN(
-        id = "obsidian",
-        label = "Obsidian Monochrome",
-        subtitle = "Surgical white-on-black restraint",
-        accent = Color(0xFFF4F6FA),
-        accentSecondary = Color(0xFFB8C0CC),
-        accentTertiary = Color(0xFF8B95A5),
-        accentSoft = Color(0x1FF4F6FA),
-        accentBorder = Color(0x47F4F6FA),
-        onAccent = Color(0xFF050608)
-    ),
-    AMBER(
-        id = "amber",
-        label = "Warm Amber",
-        subtitle = "Tonal gold-sand warmth for evening AMOLED comfort",
-        accent = Color(0xFFE8B874),
-        accentSecondary = Color(0xFFD7C2A4),
-        accentTertiary = Color(0xFF9AC5A4),
-        accentSoft = Color(0x24E8B874),
-        accentBorder = Color(0x52E8B874),
-        onAccent = Color(0xFF140E05)
-    ),
     COBALT(
         id = "cobalt",
-        label = "Periwinkle Mist",
-        subtitle = "Soft cool periwinkle with calm midnight depth",
-        accent = Color(0xFF8FA4FF),
-        accentSecondary = Color(0xFFC1CBFF),
-        accentTertiary = Color(0xFF8CD3E5),
-        accentSoft = Color(0x268FA4FF),
-        accentBorder = Color(0x578FA4FF),
-        onAccent = Color(0xFF080B1A)
+        label = "Cobalt Blue",
+        subtitle = "True AMOLED black with crisp Cobalt Blue accent",
+        accent = Color(0xFF3B82F6),
+        accentSecondary = Color(0xFF93C5FD),
+        accentTertiary = Color(0xFF34D399),
+        accentSoft = Color(0x243B82F6),
+        accentBorder = Color(0x573B82F6),
+        onAccent = Color(0xFFFFFFFF)
+    ),
+    VIOLET(
+        id = "violet",
+        label = "Electric Violet",
+        subtitle = "Deep AMOLED black with vivid Electric Violet glow",
+        accent = Color(0xFF8B5CF6),
+        accentSecondary = Color(0xFFC4B5FD),
+        accentTertiary = Color(0xFF38BDF8),
+        accentSoft = Color(0x268B5CF6),
+        accentBorder = Color(0x578B5CF6),
+        onAccent = Color(0xFFFFFFFF)
+    ),
+    MINT(
+        id = "mint",
+        label = "Mint",
+        subtitle = "Crisp emerald-mint accent on pure AMOLED black",
+        accent = Color(0xFF10B981),
+        accentSecondary = Color(0xFF6EE7B7),
+        accentTertiary = Color(0xFF38BDF8),
+        accentSoft = Color(0x2410B981),
+        accentBorder = Color(0x5210B981),
+        onAccent = Color(0xFF04140D)
+    ),
+    GRAPHITE(
+        id = "graphite",
+        label = "Graphite",
+        subtitle = "Surgical monochrome white-on-black restraint",
+        accent = Color(0xFFE5E7EB),
+        accentSecondary = Color(0xFFD1D5DB),
+        accentTertiary = Color(0xFF9CA3AF),
+        accentSoft = Color(0x1FE5E7EB),
+        accentBorder = Color(0x47E5E7EB),
+        onAccent = Color(0xFF050608)
     );
 
     companion object {
         fun fromId(id: String?): SimmuAccentPreset =
-            entries.firstOrNull { it.id == id } ?: SAPPHIRE
+            entries.firstOrNull { it.id == id } ?: COBALT
     }
 }
 
 object SimmuThemeState {
-    private const val PREFS_NAME = "simmu_redesign_prefs_v3"
+    private const val PREFS_NAME = "simmu_redesign_prefs_v4"
     private const val KEY_ACCENT = "accent_preset"
     private const val KEY_PURE_OLED = "pure_oled"
     private const val KEY_MODEL_ID = "model_id"
     private const val KEY_SPEED_ID = "speed_id"
+    private const val KEY_OFFLINE_ENABLED = "offline_enabled"
     private const val KEY_OFFLINE_QUANT = "offline_quant"
     private const val KEY_OFFLINE_WIFI_ONLY = "offline_wifi_only"
     private const val KEY_MEMORY_SYNC = "memory_sync"
 
-    var accentPreset by mutableStateOf(SimmuAccentPreset.SAPPHIRE)
+    var accentPreset by mutableStateOf(SimmuAccentPreset.COBALT)
         private set
     var pureOled by mutableStateOf(true)
         private set
     var modelId by mutableStateOf("auto")
         private set
     var speedId by mutableStateOf("fast")
+        private set
+    var offlineEnabled by mutableStateOf(false)
         private set
     var offlineQuant by mutableStateOf("q6_k")
         private set
@@ -97,10 +100,11 @@ object SimmuThemeState {
 
     fun load(context: Context) {
         val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        accentPreset = SimmuAccentPreset.fromId(sp.getString(KEY_ACCENT, "sapphire"))
+        accentPreset = SimmuAccentPreset.fromId(sp.getString(KEY_ACCENT, "cobalt"))
         pureOled = sp.getBoolean(KEY_PURE_OLED, true)
         modelId = sp.getString(KEY_MODEL_ID, "auto") ?: "auto"
         speedId = sp.getString(KEY_SPEED_ID, "fast") ?: "fast"
+        offlineEnabled = sp.getBoolean(KEY_OFFLINE_ENABLED, false)
         offlineQuant = sp.getString(KEY_OFFLINE_QUANT, "q6_k") ?: "q6_k"
         offlineWifiOnly = sp.getBoolean(KEY_OFFLINE_WIFI_ONLY, true)
         memorySync = sp.getString(KEY_MEMORY_SYNC, "local_only") ?: "local_only"
@@ -120,14 +124,32 @@ object SimmuThemeState {
 
     fun updateModelId(context: Context, id: String) {
         modelId = id
+        if (id == "offline-qwen") offlineEnabled = true
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_MODEL_ID, id).apply()
+            .edit().putString(KEY_MODEL_ID, id).putBoolean(KEY_OFFLINE_ENABLED, offlineEnabled).apply()
     }
 
     fun updateSpeedId(context: Context, id: String) {
         speedId = id
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_SPEED_ID, id).apply()
+    }
+
+    fun cycleSpeed(context: Context): String {
+        val next = when (speedId) {
+            "fast" -> "balanced"
+            "balanced" -> "think"
+            else -> "fast"
+        }
+        updateSpeedId(context, next)
+        return next
+    }
+
+    fun updateOfflineEnabled(context: Context, enabled: Boolean) {
+        offlineEnabled = enabled
+        if (enabled) modelId = "offline-qwen" else if (modelId == "offline-qwen") modelId = "auto"
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_OFFLINE_ENABLED, enabled).putString(KEY_MODEL_ID, modelId).apply()
     }
 
     fun updateOfflineQuant(context: Context, quant: String) {
@@ -148,6 +170,20 @@ object SimmuThemeState {
             .edit().putString(KEY_MEMORY_SYNC, provider).apply()
     }
 
+    fun modelShortLabel(): String = when {
+        offlineEnabled || modelId == "offline-qwen" -> "Offline"
+        modelId == "gemini-2.5" -> "Gemini"
+        modelId == "groq" -> "Groq"
+        modelId == "openrouter" -> "OpenRouter"
+        else -> "Auto"
+    }
+
+    fun speedShortLabel(): String = when (speedId) {
+        "balanced" -> "Balanced"
+        "think" -> "Think"
+        else -> "Fast"
+    }
+
     fun colorScheme(): ColorScheme = darkColorScheme(
         background = SimmuColors.Black,
         surface = SimmuColors.Surface,
@@ -165,33 +201,33 @@ object SimmuThemeState {
 }
 
 /**
- * Dynamic AMOLED / Pure OLED palette for Simmu (ported from Google AI Studio redesign).
+ * Simmu 2.0 True AMOLED palette (native Jetpack Compose).
  */
 object SimmuColors {
     val Black: Color
         get() = if (SimmuThemeState.pureOled) Color(0xFF000000) else Color(0xFF07080B)
     val Surface: Color
-        get() = if (SimmuThemeState.pureOled) Color(0xFF0F1115) else Color(0xFF12151B)
+        get() = if (SimmuThemeState.pureOled) Color(0xFF0D0F13) else Color(0xFF11141A)
     val SurfaceElevated: Color
-        get() = if (SimmuThemeState.pureOled) Color(0xFF171A21) else Color(0xFF1B1F28)
+        get() = if (SimmuThemeState.pureOled) Color(0xFF14171E) else Color(0xFF181C24)
     val SurfaceInput: Color
-        get() = if (SimmuThemeState.pureOled) Color(0xFF0F1115) else Color(0xFF12151B)
+        get() = Color(0xFF12151C)
     val UserBubble: Color
-        get() = Color(0xFF20242E)
+        get() = Color(0xFF161A23)
     val Border: Color
-        get() = Color(0xFF232834)
-    val TextPrimary: Color = Color(0xFFF2F5FA)
-    val TextSecondary: Color = Color(0xFFB4BCC9)
-    val TextMuted: Color = Color(0xFF7B8494)
+        get() = Color.White.copy(alpha = 0.08f)
+    val TextPrimary: Color = Color(0xFFF4F6FA)
+    val TextSecondary: Color = Color(0xFF9AA3B5)
+    val TextMuted: Color = Color(0xFF6B7385)
     val Accent: Color
         get() = SimmuThemeState.accentPreset.accentSecondary
     val AccentBlue: Color
         get() = SimmuThemeState.accentPreset.accent
-    val AccentViolet: Color = Color(0xFF9B72CB)
+    val AccentViolet: Color = Color(0xFF8B5CF6)
     val AccentCoral: Color = Color(0xFFD96570)
     val AccentSoft: Color
         get() = SimmuThemeState.accentPreset.accentSoft
-    val Success: Color = Color(0xFF34D399)
+    val Success: Color = Color(0xFF10B981)
     val Warning: Color = Color(0xFFFBBF24)
     val Danger: Color = Color(0xFFF87171)
 }

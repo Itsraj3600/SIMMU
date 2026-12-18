@@ -15,12 +15,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -264,6 +267,129 @@ fun AiStudioSettingsSection() {
                         )
                     )
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SimmuModelRouterSheet(
+    selectedProvider: String,
+    onSelectProvider: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SimmuColors.Surface,
+        contentColor = SimmuColors.TextPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                "Model Router",
+                color = SimmuColors.TextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                "Choose your primary AI provider or switch to local Offline Mode.",
+                color = SimmuColors.TextSecondary,
+                fontSize = 12.sp
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "auto" to "Auto",
+                    "gemini" to "Gemini",
+                    "groq" to "Groq",
+                    "nvidia" to "NVIDIA NIM",
+                    "openrouter" to "OpenRouter",
+                    "cloudflare" to "Cloudflare"
+                ).forEach { (id, label) ->
+                    FilterChip(
+                        selected = selectedProvider == id && !SimmuThemeState.offlineEnabled,
+                        onClick = {
+                            SimmuThemeState.updateOfflineEnabled(context, false)
+                            SimmuThemeState.updateModelId(context, id)
+                            onSelectProvider(id)
+                            onDismiss()
+                        },
+                        label = { Text(label, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SimmuColors.AccentSoft,
+                            selectedLabelColor = SimmuColors.Accent,
+                            containerColor = SimmuColors.SurfaceElevated,
+                            labelColor = SimmuColors.TextSecondary
+                        )
+                    )
+                }
+            }
+            HorizontalDivider(color = SimmuColors.Border)
+            Text(
+                "Response Speed",
+                color = SimmuColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("fast" to "Fast", "balanced" to "Balanced", "think" to "Think").forEach { (id, label) ->
+                    FilterChip(
+                        selected = SimmuThemeState.speedId == id,
+                        onClick = { SimmuThemeState.updateSpeedId(context, id) },
+                        label = { Text(label, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SimmuColors.AccentSoft,
+                            selectedLabelColor = SimmuColors.Accent,
+                            containerColor = SimmuColors.SurfaceElevated,
+                            labelColor = SimmuColors.TextSecondary
+                        )
+                    )
+                }
+            }
+            HorizontalDivider(color = SimmuColors.Border)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Offline Mode (Qwen3-4B)",
+                        color = SimmuColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        if (SimmuThemeState.offlineEnabled) "Active · ${SimmuThemeState.offlineQuant.uppercase()} local profile" else "Unloaded · 0 MB RAM",
+                        color = SimmuColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                Switch(
+                    checked = SimmuThemeState.offlineEnabled,
+                    onCheckedChange = { SimmuThemeState.updateOfflineEnabled(context, it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = SimmuThemeState.accentPreset.onAccent,
+                        checkedTrackColor = SimmuColors.AccentBlue
+                    )
+                )
             }
         }
     }
