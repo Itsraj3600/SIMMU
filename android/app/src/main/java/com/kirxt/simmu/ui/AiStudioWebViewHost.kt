@@ -6,6 +6,8 @@ import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -166,7 +168,34 @@ fun AiStudioWebViewHost(
                     settings.allowUniversalAccessFromFileURLs = true
                     settings.mediaPlaybackRequiresUserGesture = false
                     settings.cacheMode = WebSettings.LOAD_DEFAULT
-                    webViewClient = WebViewClient()
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val uri = request?.url ?: return null
+                            if (uri.host != "simmu.local") return null
+                            val rawPath = uri.path?.trimStart('/').orEmpty().ifEmpty { "index.html" }
+                            val assetPath = "simmu-ui/$rawPath"
+                            val mime = when {
+                                rawPath.endsWith(".html") -> "text/html"
+                                rawPath.endsWith(".js") || rawPath.endsWith(".mjs") -> "application/javascript"
+                                rawPath.endsWith(".css") -> "text/css"
+                                rawPath.endsWith(".json") -> "application/json"
+                                rawPath.endsWith(".svg") -> "image/svg+xml"
+                                rawPath.endsWith(".png") -> "image/png"
+                                rawPath.endsWith(".jpg") || rawPath.endsWith(".jpeg") -> "image/jpeg"
+                                rawPath.endsWith(".webp") -> "image/webp"
+                                rawPath.endsWith(".woff2") -> "font/woff2"
+                                else -> "application/octet-stream"
+                            }
+                            return runCatching {
+                                val stream = ctx.assets.open(assetPath)
+                                val headers = mapOf("Access-Control-Allow-Origin" to "*")
+                                WebResourceResponse(mime, "UTF-8", 200, "OK", headers, stream)
+                            }.getOrNull()
+                        }
+                    }
                     webChromeClient = WebChromeClient()
                     addJavascriptInterface(
                         SimmuAndroidJsBridge(
@@ -178,7 +207,7 @@ fun AiStudioWebViewHost(
                         ),
                         "SimmuAndroid"
                     )
-                    loadUrl("file:///android_asset/simmu-ui/index.html")
+                    loadUrl("https://simmu.local/index.html")
                 }
             }
         )
