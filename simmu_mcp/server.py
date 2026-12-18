@@ -65,6 +65,24 @@ async def devices_list() -> dict[str, Any]:
     except Exception as exc:
         return {"ok": False, "error": _safe_error(exc)}
 
+@mcp.tool()
+async def integrations_list() -> dict[str, Any]:
+    """List all 26 zero-cost modular MCP integrations from SIMMU's registry."""
+    api_base = os.getenv("SIMMU_API_BASE_URL", "http://simmu-api:8787").rstrip("/")
+    try:
+        token = read_secret("simmu_api_token")
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response = await client.get(
+                f"{api_base}/api/integrations",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        if response.status_code in (401, 403):
+            return {"ok": False, "error": "Upstream authorization failed."}
+        response.raise_for_status()
+        return {"ok": True, "integrations": response.json()}
+    except Exception as exc:
+        return {"ok": False, "error": _safe_error(exc)}
+
 async def healthz(request: Any) -> PlainTextResponse:
     return PlainTextResponse("ok")
 

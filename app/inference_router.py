@@ -86,9 +86,22 @@ def _unpack_call_result(result, default_provider):
     return default_provider, result, False
 
 
+ZERO_COST_PROVIDERS = ("gemini", "groq", "openrouter")
+
+
+def resolve_provider_order(provider_override: str | None = None, configured: list[str] | tuple[str, ...] | None = None) -> list[str]:
+    """Return ordered list of zero-cost providers honoring explicit user overrides (auto, gemini, groq, openrouter)."""
+    pool = list(configured) if configured else list(ZERO_COST_PROVIDERS)
+    override = (provider_override or "auto").strip().lower()
+    if override in ("gemini", "groq", "openrouter"):
+        rest = [p for p in pool if p != override]
+        return [override] + rest
+    return pool
+
+
 def dispatch_chat(*, message, history, system_prompt=None, pc_online=False,
                   allow_cloud=True, cloud_provider=None, cloud_call=None,
-                  local_call=None, prefer_local=False):
+                  local_call=None, prefer_local=False, provider_override="auto"):
     """Route Simmu chat cleanly:
     1. Privacy-blocked / local-only messages -> STRICTLY local OnePlus AI (never cloud).
     2. Explicit local preference -> local OnePlus AI (cloud fallback if allowed).

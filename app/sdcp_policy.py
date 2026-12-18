@@ -276,3 +276,110 @@ def validate_cross_device_command(command: str, args: dict | None) -> tuple[dict
         return clean, required_level, target_group
 
     raise ValueError("command_not_allowed")
+
+
+# ===========================================================================
+# 3-Tier Security Policy & Capped 8-Step Agent Loop State
+# ===========================================================================
+import re as _re
+import threading as _threading
+import time as _time
+import uuid as _uuid
+
+MAX_AGENT_STEPS = 8
+
+HARD_RESTRICTED_PATTERNS = _re.compile(
+    r"(rm\s+-rf\s+/|mkfs\.|dd\s+if=/dev/|wipe\s+device|factory[ _-]?reset|"
+    r"wire[ _-]?transfer|bank[ _-]?transfer|send[ _-]?money|etransfer|e-transfer|"
+    r"exfiltrate|dump[ _-]?credentials|change[ _-]?pin|disable[ _-]?lockscreen|"
+    r"format\s+c:|del\s+/f\s+/s\s+/q)",
+    _re.IGNORECASE,
+)
+
+GUARDED_TOOLS = frozenset({
+    "gmail_send",
+    "calendar_create_event",
+    "calendar_delete_event",
+    "telegram_send_message",
+    "discord_send_alert",
+    "gdrive_move",
+    "gdrive_upload",
+    "onedrive_upload",
+    "browser_submit_form",
+    "github_trigger_workflow",
+    "github_push",
+    "code_sandbox_run",
+    "homelab_docker_restart",
+    "tv_reboot",
+    "pc.restart",
+    "pc.shutdown",
+    "pc.shell",
+    "pc.registry.set",
+    "phone.call",
+})
+
+_AGENT_LOCK = _threading.RLock()
+_PENDING_ACTIONS: dict[str, dict] = {}
+_CANCELLED_REQUESTS: set[str] = set()
+
+
+def classify_tool_tier(tool_name: str, args: dict | None = None) -> tuple[str, str]:
+    """Return (tier, reason) where tier is autonomous | guarded | hard_restricted."""
+    serialized = f"{tool_name} {args or {}}"
+    if HARD_RESTRICTED_PATTERNS.search(serialized):
+        return (
+            "hard_restricted",
+            "Blocked by SIMMU 3-tier security policy: destructive, financial, or security-critical action.",
+        )
+    if tool_name in GUARDED_TOOLS:
+        return (
+            "guarded",
+            f"Tool '{tool_name}' performs an external, mutating, or high-impact action and requires user approval.",
+        )
+    return ("autonomous", "Read-only or safe local autonomous action.")
+
+
+def create_pending_action(tool_name: str, args: dict, risk_reason: str, request_id: str = "") -> dict:
+    action_id = str(_uuid.uuid4())
+    entry = {
+        "action_id": action_id,
+        "request_id": request_id,
+        "tool_name": tool_name,
+        "args": args,
+        "args_summary": str(args)[:300],
+        "risk_reason": risk_reason,
+        "status": "pending",
+        "created_at": _time.time(),
+    }
+    with _AGENT_LOCK:
+        _PENDING_ACTIONS[action_id] = entry
+    return entry
+
+
+def get_pending_action(action_id: str) -> dict | None:
+    with _AGENT_LOCK:
+        return _PENDING_ACTIONS.get(action_id)
+
+
+def resolve_pending_action(action_id: str, approved: bool) -> dict | None:
+    with _AGENT_LOCK:
+        entry = _PENDING_ACTIONS.get(action_id)
+        if not entry:
+            return None
+        entry["status"] = "approved" if approved else "denied"
+        entry["resolved_at"] = _time.time()
+        return entry
+
+
+def cancel_agent_run(request_id: str) -> dict:
+    rid = (request_id or "").strip()
+    with _AGENT_LOCK:
+        if rid:
+            _CANCELLED_REQUESTS.add(rid)
+    return {"ok": True, "request_id": rid, "cancelled": True}
+
+
+def is_agent_run_cancelled(request_id: str) -> bool:
+    with _AGENT_LOCK:
+        return request_id in _CANCELLED_REQUESTS
+

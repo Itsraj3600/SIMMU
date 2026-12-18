@@ -56,6 +56,34 @@ def initialize(conn):
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_memory_facts_updated ON memory_facts(updated_at DESC)"
     )
+    try:
+        conn.execute(
+            """CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                content,
+                source,
+                content='memory_facts',
+                content_rowid='id'
+            )"""
+        )
+        conn.execute(
+            """CREATE TRIGGER IF NOT EXISTS memories_fts_ai AFTER INSERT ON memory_facts BEGIN
+                INSERT INTO memories_fts(rowid, content, source) VALUES (new.id, new.content, new.source);
+            END"""
+        )
+        conn.execute(
+            """CREATE TRIGGER IF NOT EXISTS memories_fts_ad AFTER DELETE ON memory_facts BEGIN
+                INSERT INTO memories_fts(memories_fts, rowid, content, source) VALUES ('delete', old.id, old.content, old.source);
+            END"""
+        )
+        conn.execute(
+            """CREATE TRIGGER IF NOT EXISTS memories_fts_au AFTER UPDATE ON memory_facts BEGIN
+                INSERT INTO memories_fts(memories_fts, rowid, content, source) VALUES ('delete', old.id, old.content, old.source);
+                INSERT INTO memories_fts(rowid, content, source) VALUES (new.id, new.content, new.source);
+            END"""
+        )
+        conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
+    except Exception:
+        pass
     conn.commit()
 
 
@@ -92,25 +120,51 @@ def save_memory(conn, content: str):
 
 
 def search_memories(conn, query: str = "", limit: int = 8):
+    capped = max(1, min(int(limit), 50))
+    q = (query or "").strip()
+    if not q:
+        rows = conn.execute(
+            "SELECT id,content,created_at,updated_at FROM memory_facts ORDER BY updated_at DESC LIMIT ?",
+            (capped,),
+        ).fetchall()
+        return [_row(row) for row in rows]
+    terms = [token for token in _tokens(q) if token not in STOP_WORDS]
+    if not terms:
+        return []
+    # Try SQLite FTS5 first for fast ranked full-text recall
+    try:
+        fts_query = " OR ".join(f'"{t.replace(chr(34), "")}"*' for t in terms[:8])
+        fts_rows = conn.execute(
+            """SELECT m.id, m.content, m.created_at, m.updated_at
+               FROM memories_fts f
+               JOIN memory_facts m ON m.id = f.rowid
+               WHERE memories_fts MATCH ?
+               ORDER BY bm25(memories_fts), m.updated_at DESC
+               LIMIT ?""",
+            (fts_query, capped),
+        ).fetchall()
+        if fts_rows:
+            return [_row(r) for r in fts_rows]
+    except Exception:
+        pass
     rows = conn.execute(
         "SELECT id,content,created_at,updated_at FROM memory_facts ORDER BY updated_at DESC"
     ).fetchall()
-    terms = {
-        token for token in _tokens(query)
-        if token not in STOP_WORDS
-    }
-    if not terms:
-        if (query or "").strip():
-            return []
-        return [_row(row) for row in rows[:max(1, min(limit, 20))]]
+    term_set = set(terms)
     scored = []
     for row in rows:
         content_terms = set(_tokens(row[1]))
-        score = len(terms & content_terms)
+        score = len(term_set & content_terms)
         if score:
             scored.append((score, row))
     scored.sort(key=lambda item: (item[0], item[1][3]), reverse=True)
-    return [_row(row) for _, row in scored[:max(1, min(limit, 20))]]
+    return [_row(row) for _, row in scored[:capped]]
+
+
+def delete_memory_by_id(conn, memory_id: int) -> bool:
+    cur = conn.execute("DELETE FROM memory_facts WHERE id = ?", (int(memory_id),))
+    conn.commit()
+    return cur.rowcount > 0
 
 
 def forget_memory(conn, exact_phrase: str):

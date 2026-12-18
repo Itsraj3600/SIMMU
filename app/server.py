@@ -17,7 +17,7 @@ from integrations import build_live_context, direct_clock_response, DEFAULT_LOCA
 from self_management import initialize as initialize_self_management, build_self_profile, get_skill_registry, update_identity, create_approval, list_approvals, decide_approval
 import quickdesk_approval as quickdesk_approval
 from contextlib import contextmanager
-from memory_manager import initialize as initialize_memory, save_memory, search_memories, forget_memory, parse_memory_command, initialize_preferences, save_preference, list_preferences, parse_preference_command, deactivate_preference
+from memory_manager import initialize as initialize_memory, save_memory, search_memories, forget_memory, delete_memory_by_id, parse_memory_command, initialize_preferences, save_preference, list_preferences, parse_preference_command, deactivate_preference
 from skill_executor import execute_tool, list_tools, audit_tool_call, parse_safe_tool_command
 import sdcp_core
 import sdcp_queue
@@ -28,6 +28,7 @@ from task_engine import initialize as initialize_tasks, create_task, list_tasks,
 from vault_store import initialize as initialize_vault, put_record as put_vault_record, list_records as list_vault_records
 from inference_router import dispatch_chat, RouteError, LOCAL_SYSTEM_PROMPT
 import wajo_fo_mcp
+import mcp_registry
 import web_research
 import cloud_connectors
 import osint_tools
@@ -1445,6 +1446,67 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/permissions":
             self._handle_update_permissions()
             return
+        if path == "/api/memory" or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            body = self.read_json_body() or {}
+            if path == "/api/memory":
+                content = str(body.get("content") or "").strip()
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        initialize_memory(conn)
+                        saved = save_memory(conn, content)
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
+                        return
+                    finally:
+                        conn.close()
+                self.send_json(200, {"ok": True, "memory": saved})
+                return
+            integ_match = re.fullmatch(r"/api/integrations/([a-z0-9_]+)/(toggle|test|config)", path)
+            if integ_match:
+                mod_id, action = integ_match.group(1), integ_match.group(2)
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        if action == "toggle":
+                            res = mcp_registry.toggle_module(conn, mod_id, body.get("enabled"))
+                        elif action == "test":
+                            res = mcp_registry.health_check(conn, mod_id)
+                        else:
+                            res = mcp_registry.save_module_config(conn, mod_id, body.get("config", body))
+                    except ValueError as exc:
+                        self.send_json(404, {"error": str(exc)})
+                        return
+                    finally:
+                        conn.close()
+                self.send_json(200, res)
+                return
+            agent_match = re.fullmatch(r"/api/agent/(confirm|cancel)/([A-Za-z0-9_-]+)", path)
+            if agent_match:
+                kind, target_id = agent_match.group(1), agent_match.group(2)
+                if kind == "cancel":
+                    self.send_json(200, sdcp_policy.cancel_agent_run(target_id))
+                    return
+                approved = bool(body.get("approved", False))
+                entry = sdcp_policy.resolve_pending_action(target_id, approved)
+                if not entry:
+                    self.send_json(404, {"error": "pending_action_not_found"})
+                    return
+                if not approved:
+                    self.send_json(200, {"ok": True, "action_id": target_id, "status": "denied"})
+                    return
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        exec_res = mcp_registry.dispatch_tool(conn, entry["tool_name"], entry.get("args") or {})
+                    finally:
+                        conn.close()
+                self.send_json(200, {"ok": True, "action_id": target_id, "status": "executed", "result": exec_res})
+                return
         self.send_json(404, {"error": "not_found"})
 
     def do_GET(self):
@@ -1464,6 +1526,36 @@ class Handler(BaseHTTPRequestHandler):
                 "inference_mode": "hybrid_cloud_and_oneplus_local",
                 "memory": "sqlite",
             })
+            return
+        if path == "/api/integrations":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    modules = mcp_registry.list_modules(conn)
+                    active_tools = mcp_registry.get_active_llm_tools(conn)
+                finally:
+                    conn.close()
+            self.send_json(200, {"modules": modules, "count": len(modules), "active_tool_count": len(active_tools)})
+            return
+        if path == "/api/memory":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            q = (query.get("q") or [""])[0]
+            limit = int((query.get("limit") or ["25"])[0])
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    initialize_memory(conn)
+                    items = search_memories(conn, q, limit=limit)
+                finally:
+                    conn.close()
+            self.send_json(200, {"memories": items, "count": len(items), "engine": "sqlite_fts5"})
             return
         if path == "/v1/mcp/wajo-fo/callback":
             code = (query.get("code") or [""])[0]
@@ -1824,6 +1916,67 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/permissions":
             self._handle_update_permissions()
             return
+        if path == "/api/memory" or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            body = self.read_json_body() or {}
+            if path == "/api/memory":
+                content = str(body.get("content") or "").strip()
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        initialize_memory(conn)
+                        saved = save_memory(conn, content)
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
+                        return
+                    finally:
+                        conn.close()
+                self.send_json(200, {"ok": True, "memory": saved})
+                return
+            integ_match = re.fullmatch(r"/api/integrations/([a-z0-9_]+)/(toggle|test|config)", path)
+            if integ_match:
+                mod_id, action = integ_match.group(1), integ_match.group(2)
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        if action == "toggle":
+                            res = mcp_registry.toggle_module(conn, mod_id, body.get("enabled"))
+                        elif action == "test":
+                            res = mcp_registry.health_check(conn, mod_id)
+                        else:
+                            res = mcp_registry.save_module_config(conn, mod_id, body.get("config", body))
+                    except ValueError as exc:
+                        self.send_json(404, {"error": str(exc)})
+                        return
+                    finally:
+                        conn.close()
+                self.send_json(200, res)
+                return
+            agent_match = re.fullmatch(r"/api/agent/(confirm|cancel)/([A-Za-z0-9_-]+)", path)
+            if agent_match:
+                kind, target_id = agent_match.group(1), agent_match.group(2)
+                if kind == "cancel":
+                    self.send_json(200, sdcp_policy.cancel_agent_run(target_id))
+                    return
+                approved = bool(body.get("approved", False))
+                entry = sdcp_policy.resolve_pending_action(target_id, approved)
+                if not entry:
+                    self.send_json(404, {"error": "pending_action_not_found"})
+                    return
+                if not approved:
+                    self.send_json(200, {"ok": True, "action_id": target_id, "status": "denied"})
+                    return
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        exec_res = mcp_registry.dispatch_tool(conn, entry["tool_name"], entry.get("args") or {})
+                    finally:
+                        conn.close()
+                self.send_json(200, {"ok": True, "action_id": target_id, "status": "executed", "result": exec_res})
+                return
         if human_override_is_locked():
             self.send_json(423, {"error": "human_override_lockdown", "message": "Simmu is locked by Human Override."})
             return
@@ -1981,6 +2134,20 @@ class Handler(BaseHTTPRequestHandler):
         if not auth_ok(authorization):
             self.send_json(401, {"error": "unauthorized"})
             return
+        mem_match = re.fullmatch(r"/api/memory/(\d+)", path)
+        if mem_match:
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    initialize_memory(conn)
+                    removed = delete_memory_by_id(conn, int(mem_match.group(1)))
+                finally:
+                    conn.close()
+            self.send_json(200 if removed else 404, {"removed": bool(removed), "id": int(mem_match.group(1))})
+            return
         match = re.fullmatch(r"/v1/preferences/(\d+)", path)
         if not match:
             self.send_json(404, {"error": "not_found"})
@@ -1998,6 +2165,67 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/permissions":
             self._handle_update_permissions()
             return
+        if path == "/api/memory" or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            body = self.read_json_body() or {}
+            if path == "/api/memory":
+                content = str(body.get("content") or "").strip()
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        initialize_memory(conn)
+                        saved = save_memory(conn, content)
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
+                        return
+                    finally:
+                        conn.close()
+                self.send_json(200, {"ok": True, "memory": saved})
+                return
+            integ_match = re.fullmatch(r"/api/integrations/([a-z0-9_]+)/(toggle|test|config)", path)
+            if integ_match:
+                mod_id, action = integ_match.group(1), integ_match.group(2)
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        if action == "toggle":
+                            res = mcp_registry.toggle_module(conn, mod_id, body.get("enabled"))
+                        elif action == "test":
+                            res = mcp_registry.health_check(conn, mod_id)
+                        else:
+                            res = mcp_registry.save_module_config(conn, mod_id, body.get("config", body))
+                    except ValueError as exc:
+                        self.send_json(404, {"error": str(exc)})
+                        return
+                    finally:
+                        conn.close()
+                self.send_json(200, res)
+                return
+            agent_match = re.fullmatch(r"/api/agent/(confirm|cancel)/([A-Za-z0-9_-]+)", path)
+            if agent_match:
+                kind, target_id = agent_match.group(1), agent_match.group(2)
+                if kind == "cancel":
+                    self.send_json(200, sdcp_policy.cancel_agent_run(target_id))
+                    return
+                approved = bool(body.get("approved", False))
+                entry = sdcp_policy.resolve_pending_action(target_id, approved)
+                if not entry:
+                    self.send_json(404, {"error": "pending_action_not_found"})
+                    return
+                if not approved:
+                    self.send_json(200, {"ok": True, "action_id": target_id, "status": "denied"})
+                    return
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        exec_res = mcp_registry.dispatch_tool(conn, entry["tool_name"], entry.get("args") or {})
+                    finally:
+                        conn.close()
+                self.send_json(200, {"ok": True, "action_id": target_id, "status": "executed", "result": exec_res})
+                return
         if human_override_is_locked() and path not in ("/v1/desktop/emergency-stop", "/v1/desktop/grants/finish"):
             self.send_json(423, {"error": "human_override_lockdown", "message": "Simmu is locked by Human Override."})
             return

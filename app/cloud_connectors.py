@@ -28,6 +28,7 @@ NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 NVIDIA_AI_BASE_URL = "https://ai.api.nvidia.com/v1"
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 ELEVENLABS_BASE_URL = "https://api.elevenlabs.io/v1"
 NOMINATIM_BASE_URL = "https://nominatim.openstreetmap.org"
 
@@ -70,6 +71,27 @@ CONNECTOR_SPECS: list[dict[str, Any]] = [
             "nvidia/nemotron-3.5-rerank-8b",
             "nvidia/llama-3.1-nemotron-safety-guard-8b-v3",
             "nvidia/nemoguard-jailbreak-detect",
+        ],
+    },
+    {
+        "id": "openrouter",
+        "name": "OpenRouter (Free Tier)",
+        "category": "llm",
+        "db_key": "openrouter_api_key",
+        "secret_file": "openrouter_api_key",
+        "needs_key": True,
+        "key_prefix": "sk-or-",
+        "key_hint": "Paste OpenRouter API key (sk-or-...)",
+        "setup_steps": (
+            "1. Sign in at openrouter.ai\n"
+            "2. Create an API key (starts with sk-or-)\n"
+            "3. Paste it below — unlocks zero-cost :free tier models for SIMMU's multi-model router."
+        ),
+        "description": "Zero-cost OpenRouter :free tier fallback models for SIMMU's Multi-Model Router.",
+        "models": [
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "qwen/qwen-2.5-72b-instruct:free",
+            "google/gemini-2.0-flash-exp:free",
         ],
     },
     {
