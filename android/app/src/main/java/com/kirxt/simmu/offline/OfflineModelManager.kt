@@ -36,13 +36,28 @@ data class OfflineModelDownloadState(
  * Resumable Wi-Fi-aware GGUF model downloader for Qwen3-4B (Q6_K primary, Q4_K_M fallback).
  * Never bundles any .gguf inside the APK.
  */
-class OfflineModelManager(private val context: Context) {
+class OfflineModelManager private constructor(private val context: Context) {
 
     companion object {
         const val DEFAULT_Q6_K_URL =
             "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q6_K.gguf"
         const val DEFAULT_Q4_K_M_URL =
             "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf"
+
+        val KNOWN_MODEL_FILENAMES = listOf(
+            OfflineLlamaEngine.MODEL_Q6_K,
+            "Qwen3-4B-Q6_K.gguf",
+            OfflineLlamaEngine.MODEL_Q4_K_M,
+            "Qwen3-4B-Q4_K_M.gguf"
+        )
+
+        @Volatile
+        private var instance: OfflineModelManager? = null
+
+        fun getInstance(context: Context): OfflineModelManager =
+            instance ?: synchronized(this) {
+                instance ?: OfflineModelManager(context.applicationContext).also { instance = it }
+            }
     }
 
     private val client = OkHttpClient.Builder()
@@ -57,33 +72,40 @@ class OfflineModelManager(private val context: Context) {
 
     private fun modelsDir(): File = File(context.filesDir, "models").apply { mkdirs() }
 
+    private fun findDownloadedModelFile(): File? {
+        val dir = modelsDir()
+        for (name in KNOWN_MODEL_FILENAMES) {
+            val f = File(dir, name)
+            if (f.exists() && f.length() > 100_000_000L) return f
+        }
+        return dir.listFiles { f ->
+            f.isFile && f.name.endsWith(".gguf", ignoreCase = true) && f.length() > 100_000_000L
+        }?.maxByOrNull { it.length() }
+    }
+
     fun refreshState(): OfflineModelDownloadState {
-        val q6 = File(modelsDir(), OfflineLlamaEngine.MODEL_Q6_K)
-        if (q6.exists() && q6.length() > 100_000_000L) {
-            return OfflineModelDownloadState(
+        val current = _state?.value
+        if (current != null && (current.status == ModelDownloadStatus.DOWNLOADING || current.status == ModelDownloadStatus.VERIFYING)) {
+            return current
+        }
+        val found = findDownloadedModelFile()
+        val next = if (found != null) {
+            OfflineModelDownloadState(
                 status = ModelDownloadStatus.DOWNLOADED,
-                modelFileName = q6.name,
+                modelFileName = found.name,
                 progressPercent = 100,
-                downloadedBytes = q6.length(),
-                totalBytes = q6.length(),
-                message = "Downloaded (${q6.length() / (1024 * 1024)} MB)"
+                downloadedBytes = found.length(),
+                totalBytes = found.length(),
+                message = "Downloaded · ${found.name} (${found.length() / (1024 * 1024)} MB)"
+            )
+        } else {
+            OfflineModelDownloadState(
+                status = ModelDownloadStatus.NOT_DOWNLOADED,
+                message = "Not downloaded"
             )
         }
-        val q4 = File(modelsDir(), OfflineLlamaEngine.MODEL_Q4_K_M)
-        if (q4.exists() && q4.length() > 100_000_000L) {
-            return OfflineModelDownloadState(
-                status = ModelDownloadStatus.DOWNLOADED,
-                modelFileName = q4.name,
-                progressPercent = 100,
-                downloadedBytes = q4.length(),
-                totalBytes = q4.length(),
-                message = "Downloaded (${q4.length() / (1024 * 1024)} MB)"
-            )
-        }
-        return OfflineModelDownloadState(
-            status = ModelDownloadStatus.NOT_DOWNLOADED,
-            message = "Not downloaded"
-        )
+        _state?.value = next
+        return next
     }
 
     fun isOnWifi(): Boolean = runCatching {

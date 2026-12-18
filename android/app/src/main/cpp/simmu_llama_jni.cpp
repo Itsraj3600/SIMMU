@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
+#include <mutex>
 #include <string>
 #include <vector>
 #include "llama.h"
@@ -7,6 +8,8 @@
 #define LOG_TAG "SimmuLlamaJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+static std::once_flag g_llama_backend_init_flag;
 
 struct SimmuLlamaHandle {
     llama_model *model = nullptr;
@@ -21,16 +24,23 @@ Java_com_kirxt_simmu_offline_LlamaNativeBridge_nativeLoadModel(
         jint nCtx,
         jint nThreads) {
     const char *modelPath = env->GetStringUTFChars(jModelPath, nullptr);
-    if (!modelPath) return 0;
-
-    llama_backend_init();
-
-    llama_model_params mparams = llama_model_default_params();
-    llama_model *model = llama_model_load_from_file(modelPath, mparams);
+    if (!modelPath) {
+        LOGE("nativeLoadModel: modelPath is null");
+        return 0;
+    }
+    std::string pathStr(modelPath);
     env->ReleaseStringUTFChars(jModelPath, modelPath);
 
+    std::call_once(g_llama_backend_init_flag, []() {
+        LOGI("Initializing llama.cpp backend once");
+        llama_backend_init();
+    });
+
+    llama_model_params mparams = llama_model_default_params();
+    llama_model *model = llama_model_load_from_file(pathStr.c_str(), mparams);
+
     if (!model) {
-        LOGE("Failed to load GGUF model");
+        LOGE("Failed to load GGUF model from path: %s", pathStr.c_str());
         return 0;
     }
 
@@ -41,13 +51,13 @@ Java_com_kirxt_simmu_offline_LlamaNativeBridge_nativeLoadModel(
 
     llama_context *ctx = llama_init_from_model(model, cparams);
     if (!ctx) {
-        LOGE("Failed to create llama_context");
+        LOGE("Failed to create llama_context for %s (n_ctx=%u, threads=%d)", pathStr.c_str(), cparams.n_ctx, cparams.n_threads);
         llama_model_free(model);
         return 0;
     }
 
     auto *handle = new SimmuLlamaHandle{model, ctx};
-    LOGI("Loaded GGUF model successfully (n_ctx=%u, threads=%d)", cparams.n_ctx, cparams.n_threads);
+    LOGI("Loaded GGUF model %s successfully (n_ctx=%u, threads=%d)", pathStr.c_str(), cparams.n_ctx, cparams.n_threads);
     return reinterpret_cast<jlong>(handle);
 }
 

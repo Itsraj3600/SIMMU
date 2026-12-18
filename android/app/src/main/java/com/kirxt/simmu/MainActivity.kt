@@ -208,7 +208,7 @@ class MainActivity : ComponentActivity() {
             launchLiveTrigger.value++
         }
         SimmuThemeState.load(applicationContext)
-        offlineEngineRef = com.kirxt.simmu.offline.OfflineLlamaEngine(applicationContext)
+        offlineEngineRef = com.kirxt.simmu.offline.OfflineLlamaEngine.getInstance(applicationContext)
         setContent {
             MaterialTheme(colorScheme = SimmuThemeState.colorScheme()) {
                 SimmuHome(TokenStore(applicationContext), launchLiveTrigger.value)
@@ -650,23 +650,37 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
         if (SimmuThemeState.offlineEnabled) {
             busy = true
             status = "Running locally on Qwen3-4B (Offline)"
-            val offlineEngine = com.kirxt.simmu.offline.OfflineLlamaEngine(context)
+            val offlineEngine = com.kirxt.simmu.offline.OfflineLlamaEngine.getInstance(context)
             val localMemory = com.kirxt.simmu.data.LocalMemoryStore(context)
             val memFacts = runCatching {
                 localMemory.searchFacts(text, 5).joinToString("\n") { "- ${it.content}" }
             }.getOrDefault("")
             scope.launch {
                 val sb = StringBuilder()
+                val streamIndex = messages.size
+                messages.add(ChatLine("Simmu", "", "Offline · Qwen3-4B"))
                 try {
                     offlineEngine.generateStream(text, memFacts).collect { token ->
                         sb.append(token)
+                        if (streamIndex in messages.indices) {
+                            messages[streamIndex] = ChatLine("Simmu", sb.toString(), "Offline · Qwen3-4B")
+                        }
                     }
                     val reply = sb.toString().trim().ifBlank { "I couldn't generate an offline response." }
-                    appendMessage(ChatLine("Simmu", reply, "Offline · Qwen3-4B"))
+                    if (streamIndex in messages.indices) {
+                        messages[streamIndex] = ChatLine("Simmu", reply, "Offline · Qwen3-4B")
+                    }
+                    persistActiveSession()
                     if (speakNextReply) speakReply(reply)
                     status = "Offline · Ready"
                 } catch (e: Throwable) {
-                    appendMessage(ChatLine("Simmu", "Offline engine error: ${e.message ?: "unknown"}", "Offline"))
+                    val errText = "Offline engine error: ${e.message ?: "unknown"}"
+                    if (streamIndex in messages.indices) {
+                        messages[streamIndex] = ChatLine("Simmu", errText, "Offline")
+                    } else {
+                        appendMessage(ChatLine("Simmu", errText, "Offline"))
+                    }
+                    persistActiveSession()
                     status = "Offline error"
                 } finally {
                     speakNextReply = false

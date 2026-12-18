@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,7 +69,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kirxt.simmu.data.LocalMemoryStore
+import com.kirxt.simmu.offline.EngineLifecycleState
 import com.kirxt.simmu.offline.ModelDownloadStatus
+import com.kirxt.simmu.offline.OfflineLlamaEngine
 import com.kirxt.simmu.offline.OfflineModelManager
 import kotlinx.coroutines.launch
 
@@ -250,8 +253,9 @@ fun AiStudioSettingsSection() {
 
             // Real On-Device Qwen3-4B Model Downloader
             val modelScope = rememberCoroutineScope()
-            val modelManager = remember(context) { OfflineModelManager(context) }
+            val modelManager = remember(context) { OfflineModelManager.getInstance(context) }
             val dlState by modelManager.state.collectAsState()
+            LaunchedEffect(Unit) { modelManager.refreshState() }
             Surface(
                 color = SimmuColors.SurfaceElevated,
                 shape = RoundedCornerShape(14.dp),
@@ -407,6 +411,7 @@ fun SimmuModelRouterSheet(
                         .clip(RoundedCornerShape(16.dp))
                         .clickable {
                             SimmuThemeState.updateOfflineEnabled(context, false)
+                            OfflineLlamaEngine.getInstance(context).unload()
                             SimmuThemeState.updateModelId(context, item.id)
                             onSelectProvider(item.id)
                             onDismiss()
@@ -513,6 +518,12 @@ fun SimmuModelRouterSheet(
                 color = SimmuColors.Surface,
                 border = BorderStroke(1.dp, SimmuColors.Border)
             ) {
+                val routerScope = rememberCoroutineScope()
+                val routerModelMgr = remember(context) { OfflineModelManager.getInstance(context) }
+                val routerEngine = remember(context) { OfflineLlamaEngine.getInstance(context) }
+                val routerDlState by routerModelMgr.state.collectAsState()
+                val routerEngineState by routerEngine.status.collectAsState()
+                LaunchedEffect(Unit) { routerModelMgr.refreshState() }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -527,28 +538,42 @@ fun SimmuModelRouterSheet(
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.Medium
                         )
+                        val engineSubtitle = when {
+                            !SimmuThemeState.offlineEnabled -> "Unloaded · 0 MB RAM · Galaxy S24"
+                            routerEngineState.state == EngineLifecycleState.LOADING -> "Loading model…"
+                            routerEngineState.state == EngineLifecycleState.READY -> {
+                                val gb = String.format("%.1f", routerEngineState.estimatedRamMb / 1024f)
+                                "Ready · $gb GB RAM · ${routerEngineState.activeModelFile ?: "Qwen3-4B"}"
+                            }
+                            routerEngineState.state == EngineLifecycleState.ERROR ->
+                                routerEngineState.lastError ?: "Failed to load offline model"
+                            else -> "Active · ${SimmuThemeState.offlineQuant.uppercase()} · local inference"
+                        }
                         Text(
-                            if (SimmuThemeState.offlineEnabled) {
-                                "Active · ${SimmuThemeState.offlineQuant.uppercase()} · local inference"
-                            } else {
-                                "Unloaded · 0 MB RAM · Galaxy S24"
-                            },
-                            color = SimmuColors.TextSecondary,
+                            engineSubtitle,
+                            color = if (routerEngineState.state == EngineLifecycleState.ERROR && SimmuThemeState.offlineEnabled) SimmuColors.AccentCoral else SimmuColors.TextSecondary,
                             fontSize = 12.sp
                         )
                     }
                     Switch(
                         checked = SimmuThemeState.offlineEnabled,
-                        onCheckedChange = { SimmuThemeState.updateOfflineEnabled(context, it) },
+                        onCheckedChange = { enabled ->
+                            SimmuThemeState.updateOfflineEnabled(context, enabled)
+                            if (enabled) {
+                                routerScope.launch {
+                                    routerModelMgr.refreshState()
+                                    routerEngine.loadIfNeeded()
+                                }
+                            } else {
+                                routerEngine.unload()
+                            }
+                        },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = SimmuThemeState.accentPreset.onAccent,
                             checkedTrackColor = SimmuColors.AccentBlue
                         )
                     )
                 }
-                val routerScope = rememberCoroutineScope()
-                val routerModelMgr = remember(context) { OfflineModelManager(context) }
-                val routerDlState by routerModelMgr.state.collectAsState()
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),

@@ -75,7 +75,7 @@ data class OfflineEngineStatus(
  * - Prefers qwen3-4b-q6_k.gguf with automatic fallback to qwen3-4b-q4_k_m.gguf on absence or OOM.
  * - Zero network calls.
  */
-class OfflineLlamaEngine(private val context: Context) {
+class OfflineLlamaEngine private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "OfflineLlamaEngine"
@@ -87,6 +87,14 @@ class OfflineLlamaEngine(private val context: Context) {
         const val OFFLINE_SYSTEM_PROMPT =
             "You are SIMMU running offline. Be concise, direct, and consistent. " +
                 "If you are unsure of a fact, say you don't know instead of guessing."
+
+        @Volatile
+        private var instance: OfflineLlamaEngine? = null
+
+        fun getInstance(context: Context): OfflineLlamaEngine =
+            instance ?: synchronized(this) {
+                instance ?: OfflineLlamaEngine(context.applicationContext).also { instance = it }
+            }
     }
 
     private val mutex = Mutex()
@@ -98,22 +106,28 @@ class OfflineLlamaEngine(private val context: Context) {
 
     private fun modelsDir(): File = File(context.filesDir, "models").apply { mkdirs() }
 
-    fun resolveBestModelFile(): File? {
-        val q6 = File(modelsDir(), MODEL_Q6_K)
-        if (q6.exists() && q6.length() > 100_000_000L) return q6
-        val q4 = File(modelsDir(), MODEL_Q4_K_M)
-        if (q4.exists() && q4.length() > 100_000_000L) return q4
-        return null
+    private fun candidateModelFiles(minBytes: Long = 10_000_000L): List<File> {
+        val dir = modelsDir()
+        val ordered = LinkedHashMap<String, File>()
+        for (name in OfflineModelManager.KNOWN_MODEL_FILENAMES) {
+            val f = File(dir, name)
+            if (f.exists() && f.length() > minBytes) ordered[f.absolutePath] = f
+        }
+        dir.listFiles { f ->
+            f.isFile && f.name.endsWith(".gguf", ignoreCase = true) && f.length() > minBytes
+        }?.sortedByDescending { it.length() }?.forEach { f ->
+            ordered.putIfAbsent(f.absolutePath, f)
+        }
+        return ordered.values.toList()
     }
+
+    fun resolveBestModelFile(): File? = candidateModelFiles(100_000_000L).firstOrNull()
 
     suspend fun loadIfNeeded(): Boolean = mutex.withLock {
         if (_status.value.state == EngineLifecycleState.READY && nativeCtxPtr != 0L) {
             return true
         }
-        val candidates = listOf(
-            File(modelsDir(), MODEL_Q6_K),
-            File(modelsDir(), MODEL_Q4_K_M)
-        ).filter { it.exists() && it.length() > 10_000_000L }
+        val candidates = candidateModelFiles(10_000_000L)
 
         if (candidates.isEmpty()) {
             _status.value = OfflineEngineStatus(
@@ -135,7 +149,7 @@ class OfflineLlamaEngine(private val context: Context) {
                     }
                     if (ptr != 0L) {
                         nativeCtxPtr = ptr
-                        val estRam = if (file.name == MODEL_Q6_K) 3800 else 2850
+                        val estRam = if (file.name.contains("q6", ignoreCase = true)) 3800 else 2850
                         _status.value = OfflineEngineStatus(
                             state = EngineLifecycleState.READY,
                             activeModelFile = file.name,
