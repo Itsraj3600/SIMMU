@@ -2,24 +2,46 @@ package com.kirxt.simmu.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -28,6 +50,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -48,7 +72,7 @@ fun AiStudioSettingsSection() {
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = SimmuColors.Surface),
         border = BorderStroke(1.dp, SimmuColors.Border),
-        shape = RoundedCornerShape(26.dp)
+        shape = RoundedCornerShape(22.dp)
     ) {
         Column(
             Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
@@ -125,7 +149,7 @@ fun AiStudioSettingsSection() {
     }
 
     Text(
-        "AI Model Router & Offline Engine",
+        "Offline Model & Memory",
         color = SimmuColors.AccentBlue,
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
@@ -135,74 +159,12 @@ fun AiStudioSettingsSection() {
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = SimmuColors.Surface),
         border = BorderStroke(1.dp, SimmuColors.Border),
-        shape = RoundedCornerShape(26.dp)
+        shape = RoundedCornerShape(22.dp)
     ) {
         Column(
             Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                "Primary Model Route",
-                color = SimmuColors.TextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    "auto" to "Auto",
-                    "gemini-2.5" to "Gemini 2.5",
-                    "groq" to "Groq",
-                    "openrouter" to "OpenRouter",
-                    "offline-qwen" to "Offline Qwen3-4B"
-                ).forEach { (id, label) ->
-                    FilterChip(
-                        selected = SimmuThemeState.modelId == id,
-                        onClick = { SimmuThemeState.updateModelId(context, id) },
-                        label = { Text(label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SimmuColors.AccentSoft,
-                            selectedLabelColor = SimmuColors.Accent,
-                            containerColor = SimmuColors.SurfaceElevated,
-                            labelColor = SimmuColors.TextSecondary
-                        )
-                    )
-                }
-            }
-            HorizontalDivider(color = SimmuColors.Border)
-            Text(
-                "Response Speed",
-                color = SimmuColors.TextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    "fast" to "Fast",
-                    "balanced" to "Balanced",
-                    "think" to "Think"
-                ).forEach { (id, label) ->
-                    FilterChip(
-                        selected = SimmuThemeState.speedId == id,
-                        onClick = { SimmuThemeState.updateSpeedId(context, id) },
-                        label = { Text(label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SimmuColors.AccentSoft,
-                            selectedLabelColor = SimmuColors.Accent,
-                            containerColor = SimmuColors.SurfaceElevated,
-                            labelColor = SimmuColors.TextSecondary
-                        )
-                    )
-                }
-            }
-            HorizontalDivider(color = SimmuColors.Border)
             Text(
                 "Galaxy S24 Offline Profile (Qwen3-4B)",
                 color = SimmuColors.TextPrimary,
@@ -221,8 +183,8 @@ fun AiStudioSettingsSection() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
-                    "q6_k" to "Q6_K · 3.28 GB (Primary)",
-                    "q4_k_m" to "Q4_K_M · 2.49 GB (Fallback)"
+                    "q6_k" to "Q6_K · 3.28 GB",
+                    "q4_k_m" to "Q4_K_M · 2.49 GB"
                 ).forEach { (id, label) ->
                     FilterChip(
                         selected = SimmuThemeState.offlineQuant == id,
@@ -239,7 +201,7 @@ fun AiStudioSettingsSection() {
             }
             HorizontalDivider(color = SimmuColors.Border)
             Text(
-                "Persistent Memory Sync",
+                "Persistent Memory (SQLite FTS5)",
                 color = SimmuColors.TextPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium
@@ -284,16 +246,16 @@ fun SimmuModelRouterSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SimmuColors.Surface,
+        containerColor = SimmuColors.SheetBg,
         contentColor = SimmuColors.TextPrimary,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 20.dp, vertical = 6.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 "Model Router",
@@ -301,96 +263,390 @@ fun SimmuModelRouterSheet(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            Text(
-                "Choose your primary AI provider or switch to local Offline Mode.",
-                color = SimmuColors.TextSecondary,
-                fontSize = 12.sp
+
+            data class ProviderRowItem(
+                val id: String,
+                val title: String,
+                val subtitle: String,
+                val icon: ImageVector
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    "auto" to "Auto",
-                    "gemini" to "Gemini",
-                    "groq" to "Groq",
-                    "nvidia" to "NVIDIA NIM",
-                    "openrouter" to "OpenRouter",
-                    "cloudflare" to "Cloudflare"
-                ).forEach { (id, label) ->
-                    FilterChip(
-                        selected = selectedProvider == id && !SimmuThemeState.offlineEnabled,
-                        onClick = {
+
+            val providers = listOf(
+                ProviderRowItem("auto", "Auto Router", "Smart routing across Gemini, Groq & homelab", Icons.Rounded.AutoAwesome),
+                ProviderRowItem("gemini", "Gemini", "Gemini 3.8 Flash · fast multimodal & tools", Icons.Rounded.SmartToy),
+                ProviderRowItem("groq", "Groq", "Ultra-low latency LPU inference", Icons.Rounded.Bolt),
+                ProviderRowItem("openrouter", "OpenRouter", "Multi-model fallback & reasoning", Icons.Rounded.Hub)
+            )
+
+            providers.forEach { item ->
+                val isSelected = selectedProvider == item.id && !SimmuThemeState.offlineEnabled
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
                             SimmuThemeState.updateOfflineEnabled(context, false)
-                            SimmuThemeState.updateModelId(context, id)
-                            onSelectProvider(id)
+                            SimmuThemeState.updateModelId(context, item.id)
+                            onSelectProvider(item.id)
                             onDismiss()
                         },
-                        label = { Text(label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SimmuColors.AccentSoft,
-                            selectedLabelColor = SimmuColors.Accent,
-                            containerColor = SimmuColors.SurfaceElevated,
-                            labelColor = SimmuColors.TextSecondary
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isSelected) Color(0xFF161B26) else SimmuColors.Surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSelected) SimmuColors.AccentBlue.copy(alpha = 0.45f) else SimmuColors.Border
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (isSelected) SimmuColors.AccentSoft else SimmuColors.SurfaceElevated),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                item.icon,
+                                contentDescription = null,
+                                tint = if (isSelected) SimmuColors.AccentBlue else SimmuColors.TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                item.title,
+                                color = SimmuColors.TextPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                item.subtitle,
+                                color = SimmuColors.TextSecondary,
+                                fontSize = 12.sp
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = "Selected",
+                                tint = SimmuColors.AccentBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3-column equal-width segmented control for Fast / Balanced / Think
+            Text(
+                "Response Speed",
+                color = SimmuColors.TextMuted,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = SimmuColors.Surface,
+                border = BorderStroke(1.dp, SimmuColors.Border)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("fast" to "Fast", "balanced" to "Balanced", "think" to "Think").forEach { (id, label) ->
+                        val active = SimmuThemeState.speedId == id
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) SimmuColors.SurfaceElevated else Color.Transparent)
+                                .clickable { SimmuThemeState.updateSpeedId(context, id) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                label,
+                                color = if (active) SimmuColors.TextPrimary else SimmuColors.TextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Offline Mode (Qwen3-4B) card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = SimmuColors.Surface,
+                border = BorderStroke(1.dp, SimmuColors.Border)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Offline Mode (Qwen3-4B)",
+                            color = SimmuColors.TextPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            if (SimmuThemeState.offlineEnabled) {
+                                "Active · ${SimmuThemeState.offlineQuant.uppercase()} · local inference"
+                            } else {
+                                "Unloaded · 0 MB RAM · Galaxy S24"
+                            },
+                            color = SimmuColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = SimmuThemeState.offlineEnabled,
+                        onCheckedChange = { SimmuThemeState.updateOfflineEnabled(context, it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = SimmuThemeState.accentPreset.onAccent,
+                            checkedTrackColor = SimmuColors.AccentBlue
                         )
                     )
                 }
             }
-            HorizontalDivider(color = SimmuColors.Border)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SimmuAttachSheet(
+    onPickPhotos: () -> Unit,
+    onPickFiles: () -> Unit,
+    onOpenSchedule: () -> Unit,
+    onOpenHomelab: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SimmuColors.SheetBg,
+        contentColor = SimmuColors.TextPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 6.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Text(
-                "Response Speed",
+                "Attach or Run",
                 color = SimmuColors.TextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                listOf("fast" to "Fast", "balanced" to "Balanced", "think" to "Think").forEach { (id, label) ->
-                    FilterChip(
-                        selected = SimmuThemeState.speedId == id,
-                        onClick = { SimmuThemeState.updateSpeedId(context, id) },
-                        label = { Text(label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SimmuColors.AccentSoft,
-                            selectedLabelColor = SimmuColors.Accent,
-                            containerColor = SimmuColors.SurfaceElevated,
-                            labelColor = SimmuColors.TextSecondary
-                        )
-                    )
-                }
-            }
-            HorizontalDivider(color = SimmuColors.Border)
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Offline Mode (Qwen3-4B)",
-                        color = SimmuColors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        if (SimmuThemeState.offlineEnabled) "Active · ${SimmuThemeState.offlineQuant.uppercase()} local profile" else "Unloaded · 0 MB RAM",
-                        color = SimmuColors.TextSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-                Switch(
-                    checked = SimmuThemeState.offlineEnabled,
-                    onCheckedChange = { SimmuThemeState.updateOfflineEnabled(context, it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = SimmuThemeState.accentPreset.onAccent,
-                        checkedTrackColor = SimmuColors.AccentBlue
-                    )
+                AttachGridTile(
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Rounded.PhotoLibrary,
+                    label = "Photos & videos",
+                    onClick = { onDismiss(); onPickPhotos() }
+                )
+                AttachGridTile(
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Rounded.Description,
+                    label = "Files",
+                    onClick = { onDismiss(); onPickFiles() }
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                AttachGridTile(
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Rounded.Schedule,
+                    label = "Schedule task",
+                    onClick = { onDismiss(); onOpenSchedule() }
+                )
+                AttachGridTile(
+                    modifier = Modifier.weight(1f),
+                    icon = Icons.Rounded.Dns,
+                    label = "Homelab / PC",
+                    onClick = { onDismiss(); onOpenHomelab() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachGridTile(
+    modifier: Modifier = Modifier,
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier
+            .height(92.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFF12151C),
+        border = BorderStroke(1.dp, SimmuColors.Border)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(SimmuColors.AccentSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = label,
+                    tint = SimmuColors.AccentBlue,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                label,
+                color = SimmuColors.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SimmuChatActionsSheet(
+    pendingAlerts: Int,
+    onNewChat: () -> Unit,
+    onShareChat: () -> Unit,
+    onExportChat: () -> Unit,
+    onOpenNotifications: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SimmuColors.SheetBg,
+        contentColor = SimmuColors.TextPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            ChatActionSheetRow(
+                icon = Icons.Rounded.Edit,
+                title = "New chat",
+                subtitle = "Start a fresh conversation",
+                onClick = { onDismiss(); onNewChat() }
+            )
+            ChatActionSheetRow(
+                icon = Icons.Rounded.Share,
+                title = "Share chat",
+                subtitle = "Copy or share current thread",
+                onClick = { onDismiss(); onShareChat() }
+            )
+            ChatActionSheetRow(
+                icon = Icons.Rounded.Download,
+                title = "Export chat",
+                subtitle = "Save transcript to clipboard",
+                onClick = { onDismiss(); onExportChat() }
+            )
+            ChatActionSheetRow(
+                icon = Icons.Rounded.Notifications,
+                title = "Notification replies",
+                subtitle = if (pendingAlerts > 0) "$pendingAlerts pending replies" else "All caught up",
+                onClick = { onDismiss(); onOpenNotifications() }
+            )
+            ChatActionSheetRow(
+                icon = Icons.Rounded.Settings,
+                title = "Settings",
+                subtitle = "Theme, offline model, voice & integrations",
+                onClick = { onDismiss(); onOpenSettings() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatActionSheetRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(SimmuColors.SurfaceElevated),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                icon,
+                contentDescription = title,
+                tint = SimmuColors.TextPrimary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                color = SimmuColors.TextPrimary,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                subtitle,
+                color = SimmuColors.TextSecondary,
+                fontSize = 12.sp
+            )
         }
     }
 }

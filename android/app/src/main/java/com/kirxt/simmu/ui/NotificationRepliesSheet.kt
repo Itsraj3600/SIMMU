@@ -74,7 +74,7 @@ fun NotificationRepliesSheet(
     ModalBottomSheet(
         onDismissRequest = onDismissSheet,
         sheetState = sheetState,
-        containerColor = SimmuColors.Surface,
+        containerColor = SimmuColors.SheetBg,
         contentColor = SimmuColors.TextPrimary
     ) {
         Column(
@@ -153,12 +153,9 @@ fun NotificationRepliesSheet(
                     items(serverAlerts, key = { "srv_${it.id}" }) { srv ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            color = SimmuColors.SurfaceElevated,
-                            border = BorderStroke(
-                                1.dp,
-                                (if (srv.severity == "warning") SimmuColors.Warning else SimmuColors.AccentBlue).copy(alpha = 0.5f)
-                            ),
-                            shape = RoundedCornerShape(18.dp)
+                            color = SimmuColors.Surface,
+                            border = BorderStroke(1.dp, SimmuColors.BorderSubtle),
+                            shape = RoundedCornerShape(20.dp)
                         ) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -194,9 +191,9 @@ fun NotificationRepliesSheet(
                         var quickReplyDraft by remember(alert.id) { mutableStateOf("") }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            color = SimmuColors.SurfaceElevated,
-                            border = BorderStroke(1.dp, SimmuColors.AccentViolet.copy(alpha = 0.45f)),
-                            shape = RoundedCornerShape(18.dp)
+                            color = SimmuColors.Surface,
+                            border = BorderStroke(1.dp, SimmuColors.BorderSubtle),
+                            shape = RoundedCornerShape(20.dp)
                         ) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -338,7 +335,7 @@ fun AutonomousRunnerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SimmuColors.SurfaceElevated,
+        containerColor = SimmuColors.SheetBg,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Dns, contentDescription = null, tint = SimmuColors.AccentBlue, modifier = Modifier.size(20.dp))

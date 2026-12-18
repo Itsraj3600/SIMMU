@@ -206,19 +206,23 @@ object SimmuThemeState {
 object SimmuColors {
     val Black: Color
         get() = if (SimmuThemeState.pureOled) Color(0xFF000000) else Color(0xFF07080B)
+    val SheetBg: Color = Color(0xFF0A0B0F)
+    val DrawerBg: Color = Color(0xFF08090C)
     val Surface: Color
-        get() = if (SimmuThemeState.pureOled) Color(0xFF0D0F13) else Color(0xFF11141A)
+        get() = Color(0xFF111318)
     val SurfaceElevated: Color
-        get() = if (SimmuThemeState.pureOled) Color(0xFF14171E) else Color(0xFF181C24)
+        get() = Color(0xFF181C24)
     val SurfaceInput: Color
         get() = Color(0xFF12151C)
     val UserBubble: Color
         get() = Color(0xFF161A23)
     val Border: Color
+        get() = Color.White.copy(alpha = 0.075f)
+    val BorderSubtle: Color
         get() = Color.White.copy(alpha = 0.08f)
     val TextPrimary: Color = Color(0xFFF4F6FA)
-    val TextSecondary: Color = Color(0xFF9AA3B5)
-    val TextMuted: Color = Color(0xFF6B7385)
+    val TextSecondary: Color = Color(0xFF8E97A8)
+    val TextMuted: Color = Color(0xFF5C6474)
     val Accent: Color
         get() = SimmuThemeState.accentPreset.accentSecondary
     val AccentBlue: Color
