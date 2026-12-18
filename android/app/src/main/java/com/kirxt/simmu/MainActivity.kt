@@ -181,6 +181,7 @@ import com.kirxt.simmu.ui.NotificationRepliesSheet
 import com.kirxt.simmu.ui.PermissionsApprovalsScreen
 import com.kirxt.simmu.ui.ScheduledTasksScreen
 import com.kirxt.simmu.ui.AiStudioSettingsSection
+import com.kirxt.simmu.ui.AiStudioWebViewHost
 import com.kirxt.simmu.ui.SimmuColorScheme
 import com.kirxt.simmu.ui.SimmuThemeState
 import com.kirxt.simmu.ui.SimmuColors
@@ -205,7 +206,16 @@ class MainActivity : ComponentActivity() {
         SimmuThemeState.load(applicationContext)
         setContent {
             MaterialTheme(colorScheme = SimmuThemeState.colorScheme()) {
-                SimmuHome(TokenStore(applicationContext), launchLiveTrigger.value)
+                val tokenStore = remember { TokenStore(applicationContext) }
+                var useNativeUi by remember { mutableStateOf(false) }
+                if (useNativeUi || launchLiveTrigger.value > 0) {
+                    SimmuHome(tokenStore, launchLiveTrigger.value)
+                } else {
+                    AiStudioWebViewHost(
+                        tokenStore = tokenStore,
+                        onOpenNative = { useNativeUi = true }
+                    )
+                }
             }
         }
     }
