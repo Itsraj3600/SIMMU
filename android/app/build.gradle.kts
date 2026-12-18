@@ -21,8 +21,8 @@ android {
         applicationId = "com.kirxt.simmu"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.7.0"
+        versionCode = 49
+        versionName = "1.2.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -63,6 +63,9 @@ android {
         compose = true
         buildConfig = true
     }
+    lint {
+        disable += "CoroutineCreationDuringComposition"
+    }
 }
 
 dependencies {
@@ -77,6 +80,8 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

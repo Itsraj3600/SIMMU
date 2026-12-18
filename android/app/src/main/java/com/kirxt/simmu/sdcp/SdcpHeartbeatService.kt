@@ -13,6 +13,8 @@ import androidx.core.app.NotificationCompat
 import com.kirxt.simmu.R
 import com.kirxt.simmu.data.SimmuApiClient
 import com.kirxt.simmu.security.TokenStore
+import java.io.IOException
+import java.time.Instant
 import kotlin.concurrent.thread
 
 class SdcpHeartbeatService : Service() {
@@ -41,10 +43,11 @@ class SdcpHeartbeatService : Service() {
 
     private fun startWorkerLoop() {
         workerThread = thread(name = "SimmuSdcpWorker", isDaemon = true) {
-            val store = TokenStore(applicationContext)
+            val tokenStore = TokenStore(applicationContext)
+            val deliveryStore = SdcpCommandDeliveryStore(applicationContext)
             var nextHeartbeatAt = 0L
             while (!stopped) {
-                val token = store.getToken()
+                val token = tokenStore.getToken()
                 if (token.isNullOrBlank()) {
                     handler.post { updateNotification("Connect Simmu to enable device reporting") }
                     break
@@ -53,48 +56,33 @@ class SdcpHeartbeatService : Service() {
                 val now = System.currentTimeMillis()
                 if (now >= nextHeartbeatAt) {
                     try {
-                        SimmuApiClient.sendSdcpHeartbeat(token, applicationContext)
+                        val heartbeatCommands = SimmuApiClient.sendSdcpHeartbeat(token, applicationContext)
                         nextHeartbeatAt = now + HEARTBEAT_INTERVAL_MS
                         handler.post { updateNotification("S24 connected · SDCP command channel ready") }
-                    } catch (_: Exception) {
+                        for (cmd in heartbeatCommands) {
+                            if (deliverPendingAck(token, deliveryStore)) {
+                                processCommand(token, deliveryStore, cmd)
+                            }
+                        }
+                    } catch (error: Exception) {
                         nextHeartbeatAt = now + RETRY_INTERVAL_MS
-                        handler.post { updateNotification("Waiting for network · will retry automatically") }
+                        handler.post { updateNotification("Heartbeat retry · " + safeCode(error)) }
                     }
                 }
 
                 try {
-                    val command = SdcpCommandClient.claimNext(token, applicationContext)
-                    if (command != null) {
-                        val commandId = command.optString("command_id", "")
-                        val operation = command.optString("operation", "")
-                        val args = command.optJSONObject("args") ?: org.json.JSONObject()
-                        try {
-                            val result = SdcpReadOnlyCommandExecutor.execute(
-                                applicationContext, operation, args
-                            )
-                            SdcpCommandClient.complete(
-                                token, applicationContext, commandId, result = result
-                            )
-                            handler.post { updateNotification("SDCP completed a read-only device request") }
-                        } catch (error: Exception) {
-                            val safeCode = (error.message ?: "command_execution_failed")
-                                .replace(Regex("[^a-zA-Z0-9_.-]"), "_")
-                                .take(80)
-                            try {
-                                SdcpCommandClient.complete(
-                                    token, applicationContext, commandId, errorCode = safeCode
-                                )
-                            } catch (_: Exception) { }
-                        }
+                    if (deliverPendingAck(token, deliveryStore)) {
+                        val command = SdcpCommandClient.claimNext(token, applicationContext)
+                        if (command != null) processCommand(token, deliveryStore, command)
                     }
-                } catch (_: Exception) {
-                    // A temporary network failure must not terminate the foreground worker.
+                } catch (error: Exception) {
+                    handler.post { updateNotification("SDCP poll retry · " + safeCode(error)) }
                 }
 
                 try { Thread.sleep(POLL_INTERVAL_MS) }
                 catch (_: InterruptedException) { break }
             }
-            if (!stopped && TokenStore(applicationContext).getToken().isNullOrBlank()) {
+            if (!stopped && tokenStore.getToken().isNullOrBlank()) {
                 handler.post {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -102,6 +90,64 @@ class SdcpHeartbeatService : Service() {
             }
         }
     }
+
+    private fun processCommand(
+        token: String,
+        deliveryStore: SdcpCommandDeliveryStore,
+        command: org.json.JSONObject
+    ) {
+        val commandId = command.optString("command_id", "")
+        if (!commandId.matches(Regex("[0-9a-fA-F-]{36}"))) throw IOException("invalid_command_id")
+        if (!deliveryStore.begin(commandId)) return
+
+        var result: org.json.JSONObject? = null
+        var errorCode: String? = null
+        try {
+            val expiresAt = command.optString("expires_at", "")
+            if (expiresAt.isBlank() || Instant.now().isAfter(Instant.parse(expiresAt))) {
+                throw IOException("command_expired")
+            }
+            val operation = command.optString("operation", "").ifBlank { command.optString("command", "") }
+            val args = command.optJSONObject("args") ?: org.json.JSONObject()
+            result = SdcpReadOnlyCommandExecutor.execute(applicationContext, operation, args)
+        } catch (error: Exception) {
+            errorCode = safeCode(error)
+        }
+
+        if (!deliveryStore.saveOutcome(commandId, result, errorCode)) {
+            handler.post { updateNotification("SDCP result retained for safe recovery") }
+            return
+        }
+        deliverPendingAck(token, deliveryStore)
+    }
+
+    private fun deliverPendingAck(
+        token: String,
+        deliveryStore: SdcpCommandDeliveryStore
+    ): Boolean {
+        if (!deliveryStore.hasUnresolved()) return true
+        return try {
+            val pending = deliveryStore.pendingAck() ?: throw IOException("delivery_state_unavailable")
+            SdcpCommandClient.complete(token, applicationContext, pending.commandId, pending.result, pending.errorCode)
+            if (!deliveryStore.clearAfterAck(pending.commandId)) throw IOException("delivery_state_clear_failed")
+            val statusMsg = if (pending.errorCode == null) {
+                "S24 connected · SDCP command completed"
+            } else {
+                "SDCP command error · ${pending.errorCode}"
+            }
+            handler.post { updateNotification(statusMsg) }
+            true
+        } catch (error: Exception) {
+            handler.post { updateNotification("SDCP result retry · " + safeCode(error)) }
+            false
+        }
+    }
+
+    private fun safeCode(error: Exception): String =
+        (error.message ?: error.javaClass.simpleName)
+            .replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+            .take(64)
+            .ifBlank { "operation_failed" }
 
     private fun notification(message: String): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
@@ -124,18 +170,13 @@ class SdcpHeartbeatService : Service() {
         }
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep the foreground SDCP worker alive when the user swipes the chat UI away.
-        super.onTaskRemoved(rootIntent)
-    }
-
+    override fun onTaskRemoved(rootIntent: Intent?) { super.onTaskRemoved(rootIntent) }
     override fun onDestroy() {
         stopped = true
         workerThread?.interrupt()
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
@@ -143,7 +184,7 @@ class SdcpHeartbeatService : Service() {
         private const val CHANNEL_ID = "simmu_sdcp_connection"
         private const val NOTIFICATION_ID = 6404
         private const val HEARTBEAT_INTERVAL_MS = 60_000L
-        private const val POLL_INTERVAL_MS = 10_000L
+        private const val POLL_INTERVAL_MS = 3_000L
         private const val RETRY_INTERVAL_MS = 30_000L
     }
 }

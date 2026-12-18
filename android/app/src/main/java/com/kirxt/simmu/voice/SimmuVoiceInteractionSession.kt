@@ -247,7 +247,13 @@ class SimmuVoiceInteractionSession(context: Context) : VoiceInteractionSession(c
 
         Thread {
             try {
-                val result = SimmuApiClient.chat(token, spokenText, tokenStore.getConversationId())
+                val result = SimmuApiClient.chat(
+                    token = token,
+                    message = spokenText,
+                    conversationId = tokenStore.getConversationId(),
+                    allowCloud = true,
+                    mode = "fast"
+                )
                 tokenStore.saveConversationId(result.conversationId)
                 mainHandler.post {
                     updateStatus("Simmu · ${result.provider}")

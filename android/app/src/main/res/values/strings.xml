@@ -4,4 +4,6 @@
     <string name="voice_ready">Ready</string>
     <string name="voice_listening">I’m listening</string>
     <string name="voice_prompt">Ask me anything.</string>
+    <string name="accessibility_service_description" translatable="false">Allows Simmu to read screens and complete your requested taps, typing, and navigation across your apps only when you ask.</string>
+    <string name="simmu_voice_shortcut_desc" translatable="false">Press Power + Volume Up to toggle Simmu Voice Wake-up and trigger Simmu Live immediately, even from the lock screen.</string>
 </resources>

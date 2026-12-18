@@ -29,11 +29,14 @@ object UpdateManager {
     private const val MAX_APK_BYTES = 150L * 1024L * 1024L
 
     suspend fun check(currentVersionCode: Int): SimmuRelease? = withContext(Dispatchers.IO) {
-        val connection = URL(MANIFEST_URL).openConnection() as? HttpsURLConnection
+        val url = URL("$MANIFEST_URL?t=${System.currentTimeMillis()}")
+        val connection = url.openConnection() as? HttpsURLConnection
             ?: throw IOException("The update server must use HTTPS.")
         connection.instanceFollowRedirects = false
-        connection.connectTimeout = 8000
-        connection.readTimeout = 8000
+        connection.useCaches = false
+        connection.setRequestProperty("Cache-Control", "no-cache")
+        connection.connectTimeout = 10000
+        connection.readTimeout = 10000
         connection.requestMethod = "GET"
         try {
             val status = connection.responseCode
@@ -59,7 +62,11 @@ object UpdateManager {
         }
     }
 
-    suspend fun downloadVerifyAndInstall(context: Context, release: SimmuRelease): String =
+    suspend fun downloadVerifyAndInstall(
+        context: Context,
+        release: SimmuRelease,
+        onProgress: (Float) -> Unit = {}
+    ): String =
         withContext(Dispatchers.IO) {
             require(release.apkUrl.startsWith(APK_PREFIX) && Uri.parse(release.apkUrl).scheme == "https") {
                 "Update download host is not trusted."
@@ -79,11 +86,17 @@ object UpdateManager {
                 return@withContext "Allow SIMMU to install updates, then tap Install update again."
             }
 
+            // Clean up any older cached update APKs before downloading
+            context.cacheDir.listFiles { f ->
+                f.name.startsWith("simmu-update-") && f.name.endsWith(".apk")
+            }?.forEach { it.delete() }
+
             val connection = URL(release.apkUrl).openConnection() as? HttpsURLConnection
                 ?: throw IOException("The update download must use HTTPS.")
             connection.instanceFollowRedirects = false
+            connection.useCaches = false
             connection.connectTimeout = 15000
-            connection.readTimeout = 30000
+            connection.readTimeout = 60000
             connection.requestMethod = "GET"
             val target = File(context.cacheDir, "simmu-update-${release.versionCode}.apk")
             try {
@@ -93,6 +106,7 @@ object UpdateManager {
                 if (length > MAX_APK_BYTES) throw IOException("Update APK is too large.")
                 val digest = MessageDigest.getInstance("SHA-256")
                 var total = 0L
+                var lastPct = -1
                 connection.inputStream.use { input ->
                     target.outputStream().buffered().use { output ->
                         val buffer = ByteArray(64 * 1024)
@@ -103,6 +117,13 @@ object UpdateManager {
                             if (total > MAX_APK_BYTES) throw IOException("Update APK is too large.")
                             digest.update(buffer, 0, count)
                             output.write(buffer, 0, count)
+                            if (length > 0L) {
+                                val pct = ((total * 100L) / length).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    withContext(Dispatchers.Main) { onProgress(pct / 100f) }
+                                }
+                            }
                         }
                     }
                 }

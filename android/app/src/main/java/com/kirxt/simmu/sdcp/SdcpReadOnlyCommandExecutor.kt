@@ -19,6 +19,13 @@ object SdcpReadOnlyCommandExecutor {
             "system.status" -> systemStatus(context)
             "workspace.list" -> listWorkspace(context, args.optString("path", "."))
             "workspace.read" -> readWorkspace(context, args.optString("path", ""))
+            "phone.call" -> SdcpPhoneCallHandler.execute(
+                context = context,
+                target = args.optString("target", ""),
+                speakerphone = args.optBoolean("speakerphone", true),
+                goal = args.optString("goal", ""),
+                speak = args.optBoolean("speak", false)
+            )
             else -> throw IOException("operation_not_supported")
         }
     }

@@ -36,7 +36,15 @@ object SdcpCommandClient {
             .put("command_id", commandId)
         if (result != null) payload.put("result", result)
         if (errorCode != null) payload.put("error_code", errorCode.take(80))
-        request("/v1/sdcp/commands/result", token, payload)
+        try {
+            request("/v1/sdcp/commands/result", token, payload)
+        } catch (err: IOException) {
+            if (err.message?.contains("404") == true || err.message?.contains("not_found") == true) {
+                request("/v1/sdcp/commands/$commandId/result", token, payload)
+            } else {
+                throw err
+            }
+        }
     }
 
     private fun deviceId(context: Context): String {

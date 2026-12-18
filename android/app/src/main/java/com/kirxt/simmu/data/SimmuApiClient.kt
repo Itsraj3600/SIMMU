@@ -1,19 +1,137 @@
-﻿package com.kirxt.simmu.data
+package com.kirxt.simmu.data
 
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import org.json.JSONArray
 import org.json.JSONObject
-import java.util.UUID
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.TimeZone
+import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
+
+data class SimmuStep(
+    val title: String,
+    val status: String // done | in_progress | pending | failed
+)
+
+data class SimmuChatProgress(
+    val activeStatus: String,
+    val steps: List<SimmuStep>,
+    val done: Boolean
+)
+
+data class PendingFoAction(
+    val actionId: String,
+    val kind: String,
+    val title: String,
+    val mailbox: String,
+    val recipient: String,
+    val subject: String,
+    val body: String,
+    val summary: String
+)
+
+data class WajoFoStatus(
+    val connected: Boolean,
+    val toolCount: Int,
+    val tools: List<String>
+)
+
+data class SimmuPresence(
+    val mode: String, // "home" | "away"
+    val callRouteLabel: String
+)
+
+data class OsintToolStatus(
+    val id: String,
+    val name: String,
+    val available: Boolean,
+    val detail: String = ""
+)
+
+data class SimmuOsintStatus(
+    val tools: List<OsintToolStatus>,
+    val numverifyConfigured: Boolean,
+    val summary: String = ""
+)
+
+data class CloudConnectorInfo(
+    val id: String,
+    val name: String,
+    val category: String,
+    val configured: Boolean,
+    val source: String,
+    val needsKey: Boolean,
+    val keyHint: String,
+    val setupSteps: String,
+    val description: String,
+    val models: List<String>
+)
+
+data class SimmuServerAlert(
+    val id: String,
+    val source: String,
+    val title: String,
+    val body: String,
+    val severity: String
+)
+
+data class SimmuImageAttachment(
+    val name: String,
+    val mimeType: String,
+    val dataBase64: String
+)
 
 data class SimmuChatResponse(
     val text: String,
     val conversationId: String,
-    val provider: String
+    val provider: String,
+    val model: String = "",
+    val fallbackUsed: Boolean = false,
+    val steps: List<SimmuStep> = emptyList(),
+    val pendingConfirmation: PendingFoAction? = null
+)
+
+data class SimmuDevice(
+    val deviceId: String,
+    val name: String,
+    val platform: String,
+    val agentVersion: String,
+    val status: String,
+    val trustMode: String
+)
+
+data class SimmuDevicesResult(
+    val devices: List<SimmuDevice>,
+    val executionMode: String
+)
+
+data class SimmuPermissionsResult(
+    val safeMode: Boolean,
+    val lockdown: Boolean,
+    val autonomyActive: Boolean,
+    val capabilities: List<Pair<String, Boolean>>,
+    val rawSummary: String
+)
+
+data class SimmuApproval(
+    val id: String,
+    val source: String,
+    val actionType: String,
+    val summary: String,
+    val status: String,
+    val requester: String
+)
+
+data class EncryptedVaultRecord(
+    val recordId: String,
+    val ciphertext: String,
+    val nonce: String,
+    val algorithm: String = "AES-256-GCM",
+    val keyVersion: Int = 1
 )
 
 object SimmuApiClient {
@@ -32,7 +150,10 @@ object SimmuApiClient {
             val status = connection.responseCode
             val body = readBody(connection, status)
             if (status !in 200..299) {
-                throw IOException(if (status == 401) "Pairing code is invalid, expired, or temporarily rate-limited." else errorMessage(body, status))
+                throw IOException(
+                    if (status == 401) "Pairing code is invalid, expired, or temporarily rate-limited."
+                    else errorMessage(body, status)
+                )
             }
             val token = JSONObject(body).optString("device_token", "")
             if (token.length !in 32..128) throw IOException("The pairing server returned an invalid device credential.")
@@ -56,7 +177,31 @@ object SimmuApiClient {
         }
     }
 
-    fun sendSdcpHeartbeat(token: String, context: Context): String {
+    fun syncAssistantPersona(token: String) {
+        val connection = openConnection("/v1/self", "PATCH", token)
+        try {
+            connection.doOutput = true
+            val identity = JSONObject()
+                .put("owner_name", "Kirat")
+                .put("preferred_address", "Kirat")
+                .put("avoid_nicknames", JSONArray().put("jaan").put("Rajkirat Singh"))
+                .put(
+                    "tone",
+                    "warm, lively, playfully teasing, flirty, and romantically caring Punjabi companion — uses cute nakhre/mock-scolding that melts into genuine care ('Oye hoye', 'Hain?', 'Hayeee', 'Aaya vadda', 'Chal koi na', 'Maaf kita tenu'), natural giggles and reactions, adapts to Kirat's mood (comforting when stressed, playful/flirty when casual); never robotic"
+                )
+                .put("language_ratio", "Text/Chat: English or Roman Punjabi (Latin script, feminine grammar); Simmu Live voice: spoken Punjabi")
+            val payload = JSONObject().put("identity", identity)
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            readBody(connection, status)
+        } catch (_: Exception) {
+            // Non-fatal if backend ignores optional identity fields
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun sendSdcpHeartbeat(token: String, context: Context): List<JSONObject> {
         val selfConnection = openConnection("/v1/self", "GET", token)
         val deviceName: String
         try {
@@ -65,7 +210,9 @@ object SimmuApiClient {
             if (status !in 200..299) throw IOException(errorMessage(body, status))
             deviceName = JSONObject(body).optString("device_name", "")
             if (deviceName.isBlank()) throw IOException("The Simmu server did not return this phone's registered device name.")
-        } finally { selfConnection.disconnect() }
+        } finally {
+            selfConnection.disconnect()
+        }
 
         val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
             ?: throw IOException("Android did not provide a stable device identifier.")
@@ -85,9 +232,9 @@ object SimmuApiClient {
             .put("device_id", deviceId)
             .put("name", deviceName)
             .put("platform", "Android")
-            .put("agent_version", "simmu-android-0.6.6")
+            .put("agent_version", "simmu-android-1.1.2")
             .put("inventory", inventory)
-            .put("capabilities", org.json.JSONArray().put("native_android_app").put("device_inventory"))
+            .put("capabilities", JSONArray().put("native_android_app").put("device_inventory").put("phone.call"))
         val connection = openConnection("/v1/sdcp/heartbeat", "POST", token)
         try {
             connection.doOutput = true
@@ -95,16 +242,57 @@ object SimmuApiClient {
             val status = connection.responseCode
             val body = readBody(connection, status)
             if (status !in 200..299) throw IOException(errorMessage(body, status))
-            return JSONObject(body).optString("status", "online")
-        } finally { connection.disconnect() }
+            val json = JSONObject(body)
+            val pending = mutableListOf<JSONObject>()
+            val arr = json.optJSONArray("pending_commands") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { pending.add(it) }
+            }
+            return pending
+        } finally {
+            connection.disconnect()
+        }
     }
-    fun chat(token: String, message: String, conversationId: String?, allowCloud: Boolean = false): SimmuChatResponse {
+
+    fun chat(
+        token: String,
+        message: String,
+        conversationId: String?,
+        allowCloud: Boolean = true,
+        mode: String = "reasoning",
+        provider: String = "auto",
+        strictProvider: Boolean = false,
+        requestId: String? = null,
+        images: List<SimmuImageAttachment> = emptyList()
+    ): SimmuChatResponse {
         val connection = openConnection("/v1/chat", "POST", token)
+        connection.readTimeout = 240_000
         try {
             connection.doOutput = true
-            val payload = JSONObject().put("message", message).put("allow_cloud", allowCloud)
+            val payload = JSONObject()
+                .put("message", message)
+                .put("allow_cloud", allowCloud)
+                .put("mode", mode)
+                .put("provider", provider)
+                .put("strict_provider", strictProvider)
+                .put("timezone", TimeZone.getDefault().id)
             if (!conversationId.isNullOrBlank()) {
                 payload.put("conversation_id", conversationId)
+            }
+            if (!requestId.isNullOrBlank()) {
+                payload.put("request_id", requestId)
+            }
+            if (images.isNotEmpty()) {
+                val arr = JSONArray()
+                images.forEach { img ->
+                    arr.put(
+                        JSONObject()
+                            .put("name", img.name)
+                            .put("mime_type", img.mimeType)
+                            .put("data_base64", img.dataBase64)
+                    )
+                }
+                payload.put("images", arr)
             }
             connection.outputStream.use { output ->
                 output.write(payload.toString().toByteArray(Charsets.UTF_8))
@@ -115,11 +303,625 @@ object SimmuApiClient {
                 throw IOException(errorMessage(body, status))
             }
             val json = JSONObject(body)
+            val stepsArr = json.optJSONArray("steps") ?: JSONArray()
+            val parsedSteps = mutableListOf<SimmuStep>()
+            for (i in 0 until stepsArr.length()) {
+                val obj = stepsArr.optJSONObject(i) ?: continue
+                parsedSteps.add(SimmuStep(obj.optString("title", ""), obj.optString("status", "done")))
+            }
+            val pendingObj = json.optJSONObject("pending_confirmation")
+            val pendingAction = if (pendingObj != null && pendingObj.optString("action_id").isNotBlank()) {
+                PendingFoAction(
+                    actionId = pendingObj.optString("action_id", ""),
+                    kind = pendingObj.optString("kind", "action"),
+                    title = pendingObj.optString("title", "Confirm Action"),
+                    mailbox = pendingObj.optString("mailbox", ""),
+                    recipient = pendingObj.optString("recipient", ""),
+                    subject = pendingObj.optString("subject", ""),
+                    body = pendingObj.optString("body", ""),
+                    summary = pendingObj.optString("summary", "")
+                )
+            } else null
             return SimmuChatResponse(
                 text = json.optString("response", "Simmu returned an empty response."),
                 conversationId = json.optString("conversation_id", conversationId.orEmpty()),
-                provider = json.optString("provider", "unknown")
+                provider = json.optString("provider", "unknown"),
+                model = json.optString("model", ""),
+                fallbackUsed = json.optBoolean("fallback_used", false),
+                steps = parsedSteps,
+                pendingConfirmation = pendingAction
             )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun getChatProgress(token: String, requestId: String): SimmuChatProgress {
+        val json = getJson("/v1/chat/progress/$requestId", token)
+        val arr = json.optJSONArray("steps") ?: JSONArray()
+        val steps = mutableListOf<SimmuStep>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            steps.add(SimmuStep(obj.optString("title", ""), obj.optString("status", "done")))
+        }
+        return SimmuChatProgress(
+            activeStatus = json.optString("active_status", "Thinking…"),
+            steps = steps,
+            done = json.optBoolean("done", false)
+        )
+    }
+
+    fun getServerAlerts(token: String): List<SimmuServerAlert> {
+        val json = getJson("/v1/alerts", token)
+        val arr = json.optJSONArray("alerts") ?: JSONArray()
+        val list = mutableListOf<SimmuServerAlert>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id", "")
+            if (id.isNotBlank()) {
+                list.add(
+                    SimmuServerAlert(
+                        id = id,
+                        source = obj.optString("source", "Simmu"),
+                        title = obj.optString("title", "Alert"),
+                        body = obj.optString("body", ""),
+                        severity = obj.optString("severity", "info")
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun dismissServerAlert(token: String, id: String) {
+        val connection = openConnection("/v1/alerts/dismiss", "POST", token)
+        try {
+            connection.doOutput = true
+            connection.outputStream.use { it.write(JSONObject().put("id", id).toString().toByteArray(Charsets.UTF_8)) }
+            readBody(connection, connection.responseCode)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun getTavilyStatus(token: String): Boolean {
+        val json = getJson("/v1/integrations/tavily/status", token)
+        return json.optBoolean("configured", false)
+    }
+
+    fun saveTavilyKey(token: String, apiKey: String): Boolean {
+        val connection = openConnection("/v1/integrations/tavily/key", "POST", token)
+        try {
+            connection.doOutput = true
+            val payload = JSONObject().put("api_key", apiKey.trim())
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val body = readBody(connection, status)
+            if (status !in 200..299) {
+                val msg = runCatching { JSONObject(body).optString("error", "") }.getOrDefault("")
+                throw IOException(if (msg.isNotBlank()) msg else errorMessage(body, status))
+            }
+            return JSONObject(body).optBoolean("verified", true)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun getPresence(token: String): SimmuPresence {
+        val json = getJson("/v1/presence", token)
+        val rawMode = json.optString("mode", json.optString("presence", "home")).trim().lowercase()
+        val mode = if (rawMode == "away") "away" else "home"
+        val label = if (mode == "home") "S24 Dialer (Home)" else "Wajo Fo (Away)"
+        return SimmuPresence(mode = mode, callRouteLabel = label)
+    }
+
+    fun setPresence(token: String, mode: String): SimmuPresence {
+        val normalized = if (mode.trim().equals("away", ignoreCase = true)) "away" else "home"
+        val connection = openConnection("/v1/presence", "POST", token)
+        try {
+            connection.doOutput = true
+            val payload = JSONObject().put("mode", normalized)
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val body = readBody(connection, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            val json = runCatching { JSONObject(body) }.getOrElse { JSONObject() }
+            val returnedMode = json.optString("mode", normalized).trim().lowercase()
+            val finalMode = if (returnedMode == "away") "away" else "home"
+            return SimmuPresence(
+                mode = finalMode,
+                callRouteLabel = if (finalMode == "home") "S24 Dialer (Home)" else "Wajo Fo (Away)"
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun getOsintStatus(token: String): SimmuOsintStatus {
+        val json = getJson("/v1/osint/status", token)
+        val tools = mutableListOf<OsintToolStatus>()
+        var numverifyConfigured = json.optBoolean("numverify_configured", false)
+
+        val toolsObj = json.optJSONObject("tools")
+        val toolsArr = json.optJSONArray("tools")
+        if (toolsObj != null) {
+            val keys = toolsObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val sub = toolsObj.optJSONObject(key)
+                if (sub != null) {
+                    val avail = sub.optBoolean("available", sub.optBoolean("enabled", sub.optBoolean("configured", false)))
+                    val detail = sub.optString("detail", sub.optString("status", sub.optString("description", "")))
+                    val name = sub.optString("name", key.replace("_", " ").replaceFirstChar { it.uppercase() })
+                    tools.add(OsintToolStatus(id = key, name = name, available = avail, detail = detail))
+                    if (key.equals("numverify", ignoreCase = true) && (avail || sub.optBoolean("configured", false))) {
+                        numverifyConfigured = true
+                    }
+                } else {
+                    val avail = toolsObj.optBoolean(key, false)
+                    tools.add(
+                        OsintToolStatus(
+                            id = key,
+                            name = key.replace("_", " ").replaceFirstChar { it.uppercase() },
+                            available = avail
+                        )
+                    )
+                    if (key.equals("numverify", ignoreCase = true) && avail) {
+                        numverifyConfigured = true
+                    }
+                }
+            }
+        } else if (toolsArr != null) {
+            for (i in 0 until toolsArr.length()) {
+                val item = toolsArr.optJSONObject(i)
+                if (item != null) {
+                    val id = item.optString("id", item.optString("name", "tool_$i"))
+                    val name = item.optString("name", id.replace("_", " ").replaceFirstChar { it.uppercase() })
+                    val avail = item.optBoolean("available", item.optBoolean("enabled", item.optBoolean("configured", true)))
+                    val detail = item.optString("detail", item.optString("status", ""))
+                    tools.add(OsintToolStatus(id = id, name = name, available = avail, detail = detail))
+                    if (id.equals("numverify", ignoreCase = true) && (avail || item.optBoolean("configured", false))) {
+                        numverifyConfigured = true
+                    }
+                } else {
+                    val name = toolsArr.optString(i, "")
+                    if (name.isNotBlank()) {
+                        tools.add(OsintToolStatus(id = name.lowercase(), name = name, available = true))
+                    }
+                }
+            }
+        }
+        val numverifyObj = json.optJSONObject("numverify")
+        if (numverifyObj != null && (numverifyObj.optBoolean("configured", false) || numverifyObj.optBoolean("available", false))) {
+            numverifyConfigured = true
+        }
+        if (tools.isEmpty()) {
+            val prettyNames = mapOf(
+                "phonenumbers" to "Phone Number Parser",
+                "dnspython" to "DNS / MX / TXT Lookup",
+                "crtsh" to "crt.sh Certificates",
+                "ip_rdap" to "IP / RDAP Lookup",
+                "wayback_cdx" to "Wayback Machine CDX",
+                "exiftool" to "EXIF Metadata Inspector"
+            )
+            val topKeys = json.keys()
+            while (topKeys.hasNext()) {
+                val k = topKeys.next()
+                if (k == "numverify_configured" || k == "summary") continue
+                val value = json.opt(k)
+                if (value is Boolean) {
+                    tools.add(
+                        OsintToolStatus(
+                            id = k,
+                            name = prettyNames[k] ?: k.replace("_", " ").replaceFirstChar { it.uppercase() },
+                            available = value
+                        )
+                    )
+                }
+            }
+        }
+        return SimmuOsintStatus(
+            tools = tools,
+            numverifyConfigured = numverifyConfigured,
+            summary = json.optString("summary", "")
+        )
+    }
+
+    fun saveNumverifyKey(token: String, apiKey: String): Boolean {
+        val connection = openConnection("/v1/integrations/numverify/key", "POST", token)
+        try {
+            connection.doOutput = true
+            val payload = JSONObject().put("api_key", apiKey.trim())
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val body = readBody(connection, status)
+            if (status !in 200..299) {
+                val msg = runCatching {
+                    val obj = JSONObject(body)
+                    obj.optString("error", "").ifBlank { obj.optString("detail", "") }
+                }.getOrDefault("")
+                throw IOException(if (msg.isNotBlank()) msg else errorMessage(body, status))
+            }
+            val json = runCatching { JSONObject(body) }.getOrElse { JSONObject() }
+            return json.optBoolean("verified", json.optBoolean("ok", true))
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun runOsintExifLookup(token: String, filename: String, contentBase64: String): String {
+        val connection = openConnection("/v1/osint/lookup", "POST", token)
+        connection.readTimeout = 45_000
+        try {
+            connection.doOutput = true
+            val payload = JSONObject()
+                .put("kind", "exif")
+                .put("filename", filename)
+                .put("content_base64", contentBase64)
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val body = readBody(connection, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            val json = runCatching { JSONObject(body) }.getOrNull() ?: return body
+            val summary = json.optString("summary", "").trim()
+            val resultObj = json.optJSONObject("result") ?: json.optJSONObject("exif") ?: json.optJSONObject("metadata")
+            return buildString {
+                if (summary.isNotBlank()) {
+                    appendLine(summary)
+                    appendLine()
+                }
+                if (resultObj != null) {
+                    append(resultObj.toString(2))
+                } else {
+                    append(json.toString(2))
+                }
+            }.trim()
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun getWajoFoStatus(token: String): WajoFoStatus {
+        val json = getJson("/v1/mcp/wajo-fo/status", token)
+        val arr = json.optJSONArray("tools") ?: JSONArray()
+        val tools = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "")
+            if (s.isNotBlank()) tools.add(s)
+        }
+        return WajoFoStatus(
+            connected = json.optBoolean("connected", false),
+            toolCount = json.optInt("tool_count", tools.size),
+            tools = tools
+        )
+    }
+
+    fun getCloudConnectorsStatus(token: String): List<CloudConnectorInfo> {
+        val json = getJson("/v1/integrations/cloud/status", token)
+        val arr = json.optJSONArray("connectors") ?: JSONArray()
+        val out = mutableListOf<CloudConnectorInfo>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val modelsArr = item.optJSONArray("models") ?: JSONArray()
+            val models = mutableListOf<String>()
+            for (j in 0 until modelsArr.length()) {
+                val m = modelsArr.optString(j, "")
+                if (m.isNotBlank()) models.add(m)
+            }
+            out.add(
+                CloudConnectorInfo(
+                    id = item.optString("id", ""),
+                    name = item.optString("name", ""),
+                    category = item.optString("category", "llm"),
+                    configured = item.optBoolean("configured", false),
+                    source = item.optString("source", "none"),
+                    needsKey = item.optBoolean("needs_key", true),
+                    keyHint = item.optString("key_hint", "Paste API key"),
+                    setupSteps = item.optString("setup_steps", ""),
+                    description = item.optString("description", ""),
+                    models = models
+                )
+            )
+        }
+        return out
+    }
+
+    fun saveCloudConnectorKey(token: String, connectorId: String, apiKey: String): String {
+        val connection = openConnection("/v1/integrations/cloud/key", "POST", token)
+        try {
+            connection.doOutput = true
+            val payload = JSONObject()
+                .put("connector", connectorId)
+                .put("api_key", apiKey)
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val body = readBody(connection, status)
+            if (status !in 200..299) {
+                val detail = runCatching { JSONObject(body).optString("error", "") }.getOrDefault("")
+                throw IOException(detail.ifBlank { errorMessage(body, status) })
+            }
+            val res = runCatching { JSONObject(body) }.getOrNull()
+            return res?.optString("detail", "")?.ifBlank { "Verified & connected!" } ?: "Verified & connected!"
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun getWajoFoAuthUrl(token: String): String {
+        val connection = openConnection("/v1/mcp/wajo-fo/auth-url", "POST", token)
+        try {
+            connection.doOutput = true
+            connection.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val body = readBody(connection, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            return JSONObject(body).optString("auth_url", "")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun disconnectWajoFo(token: String) {
+        val connection = openConnection("/v1/mcp/wajo-fo/disconnect", "POST", token)
+        try {
+            connection.doOutput = true
+            connection.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val body = readBody(connection, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun confirmWajoFoAction(
+        token: String,
+        actionId: String,
+        approve: Boolean,
+        mailbox: String? = null,
+        subject: String? = null,
+        bodyText: String? = null,
+        requestId: String? = null
+    ): String {
+        val connection = openConnection("/v1/mcp/wajo-fo/confirm", "POST", token)
+        connection.readTimeout = 240_000
+        try {
+            connection.doOutput = true
+            val payload = JSONObject()
+                .put("action_id", actionId)
+                .put("approve", approve)
+            if (mailbox != null) payload.put("mailbox", mailbox)
+            if (subject != null) payload.put("subject", subject)
+            if (bodyText != null) payload.put("body", bodyText)
+            if (!requestId.isNullOrBlank()) payload.put("request_id", requestId)
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val body = readBody(connection, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            return JSONObject(body).optString("message", if (approve) "Sent via Wajo Fo." else "Cancelled.")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /**
+     * Dispatches an autonomous Homelab, KiratsPC, or Antigravity self-update / command task
+     * directly through the paired Simmu backend without relying on third-party bots.
+     */
+    fun dispatchAutonomousBackendTask(
+        token: String,
+        target: String,
+        title: String,
+        instructions: String,
+        autoConfirm: Boolean = true
+    ): String {
+        val cleanTarget = when (target.trim().lowercase()) {
+            "pc", "kirats_pc", "kiratspc", "windows", "desktop" -> "kirats_pc"
+            "antigravity", "agy", "self_update", "self-update" -> "kirats_pc"
+            else -> "homelab"
+        }
+        val machineLabel = if (cleanTarget == "kirats_pc") "KiratsPC (Antigravity)" else "Homelab"
+        val prompt = buildString {
+            append("AUTONOMOUS EXECUTION REQUEST [target=$cleanTarget, backend=antigravity]: ")
+            if (title.isNotBlank()) append("Title: $title. ")
+            append("Execute this directly on $machineLabel without delegating to Wajo Fo: $instructions")
+        }
+        val chatRes = chat(
+            token = token,
+            message = prompt,
+            conversationId = null,
+            allowCloud = true,
+            mode = "reasoning",
+            provider = "auto"
+        )
+        val pending = chatRes.pendingConfirmation
+        if (autoConfirm && pending != null && pending.actionId.isNotBlank()) {
+            return runCatching {
+                confirmWajoFoAction(
+                    token = token,
+                    actionId = pending.actionId,
+                    approve = true,
+                    mailbox = cleanTarget,
+                    subject = title.ifBlank { pending.subject },
+                    bodyText = instructions.ifBlank { pending.body }
+                )
+            }.getOrElse { chatRes.text }
+        }
+        return chatRes.text
+    }
+
+    fun getDevices(token: String): SimmuDevicesResult {
+        val json = getJson("/v1/sdcp/devices", token)
+        val array = json.optJSONArray("devices") ?: JSONArray()
+        val list = mutableListOf<SimmuDevice>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            list.add(
+                SimmuDevice(
+                    deviceId = item.optString("device_id", ""),
+                    name = item.optString("name", "Unnamed device"),
+                    platform = item.optString("platform", "Unknown"),
+                    agentVersion = item.optString("agent_version", "-"),
+                    status = item.optString("status", "unknown"),
+                    trustMode = item.optString("trust_mode", "device")
+                )
+            )
+        }
+        return SimmuDevicesResult(
+            devices = list,
+            executionMode = json.optString("execution_mode", "unknown")
+        )
+    }
+
+    fun getPermissions(token: String): SimmuPermissionsResult {
+        val json = getJson("/v1/permissions", token)
+        val safeMode = json.optBoolean("safe_mode", json.optJSONObject("policy")?.optBoolean("safe_mode", true) ?: true)
+        val lockdown = json.optBoolean("lockdown", json.optJSONObject("policy")?.optBoolean("lockdown", false) ?: false)
+        val autonomyObj = json.optJSONObject("autonomy")
+        val autonomyActive = autonomyObj?.optBoolean("active", false) ?: false
+        val caps = mutableListOf<Pair<String, Boolean>>()
+        val capArray = json.optJSONArray("capabilities")
+        if (capArray != null) {
+            for (i in 0 until capArray.length()) {
+                val obj = capArray.optJSONObject(i)
+                if (obj != null) {
+                    val id = obj.optString("id", obj.optString("name", ""))
+                    if (id.isNotBlank()) caps.add(id to obj.optBoolean("enabled", false))
+                } else {
+                    val s = capArray.optString(i, "")
+                    if (s.isNotBlank()) caps.add(s to true)
+                }
+            }
+        } else {
+            val capObj = json.optJSONObject("capabilities")
+            if (capObj != null) {
+                val keys = capObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    caps.add(k to capObj.optBoolean(k, false))
+                }
+            }
+        }
+        val summary = json.optString("enforcement", json.optString("operating_mode", "approval_gated"))
+        return SimmuPermissionsResult(
+            safeMode = safeMode,
+            lockdown = lockdown,
+            autonomyActive = autonomyActive,
+            capabilities = caps,
+            rawSummary = summary
+        )
+    }
+
+    fun getApprovals(token: String): List<SimmuApproval> {
+        val results = mutableListOf<SimmuApproval>()
+        runCatching {
+            val json = getJson("/v1/approvals", token)
+            val arr = json.optJSONArray("approvals") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                results.add(
+                    SimmuApproval(
+                        id = item.opt("id")?.toString().orEmpty(),
+                        source = "simmu",
+                        actionType = item.optString("action_type", "action"),
+                        summary = item.optString("summary", "Pending approval"),
+                        status = item.optString("status", "pending"),
+                        requester = item.optString("requester", "device")
+                    )
+                )
+            }
+        }
+        runCatching {
+            val json = getJson("/v1/desktop/approvals", token)
+            val arr = json.optJSONArray("approvals") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                results.add(
+                    SimmuApproval(
+                        id = item.opt("id")?.toString().orEmpty(),
+                        source = "desktop",
+                        actionType = item.optString("action", "desktop.action"),
+                        summary = item.optString("summary", item.optString("action", "Desktop action")),
+                        status = item.optString("state", item.optString("status", "pending")),
+                        requester = "KiratsPC"
+                    )
+                )
+            }
+        }
+        return results
+    }
+
+    fun decideApproval(token: String, id: String, decision: String): String {
+        val connection = openConnection("/v1/approvals/$id", "PATCH", token)
+        try {
+            connection.doOutput = true
+            val payload = JSONObject().put("decision", decision)
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val body = readBody(connection, status)
+            if (status !in 200..299) {
+                throw IOException(
+                    if (status == 403 || status == 401)
+                        "Backend requires owner/admin approval permission (we'll unlock in-app S24 approval on Day 3)."
+                    else errorMessage(body, status)
+                )
+            }
+            return "Approval #$id marked as $decision."
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun getVaultRecords(token: String): List<EncryptedVaultRecord> {
+        val json = getJson("/v1/vault/records", token)
+        val arr = json.optJSONArray("records") ?: JSONArray()
+        val list = mutableListOf<EncryptedVaultRecord>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val id = item.optString("record_id", "")
+            val ct = item.optString("ciphertext", "")
+            val nonce = item.optString("nonce", "")
+            if (id.isNotBlank() && ct.isNotBlank() && nonce.isNotBlank()) {
+                list.add(
+                    EncryptedVaultRecord(
+                        recordId = id,
+                        ciphertext = ct,
+                        nonce = nonce,
+                        algorithm = item.optString("algorithm", "AES-256-GCM"),
+                        keyVersion = item.optInt("key_version", 1)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun saveVaultRecord(token: String, record: EncryptedVaultRecord) {
+        val connection = openConnection("/v1/vault/records", "POST", token)
+        try {
+            connection.doOutput = true
+            val payload = JSONObject()
+                .put("record_id", record.recordId)
+                .put("ciphertext", record.ciphertext)
+                .put("nonce", record.nonce)
+                .put("algorithm", record.algorithm)
+                .put("key_version", record.keyVersion)
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val body = readBody(connection, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun getJson(path: String, token: String): JSONObject {
+        val connection = openConnection(path, "GET", token)
+        try {
+            val status = connection.responseCode
+            val body = readBody(connection, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            return JSONObject(body)
         } finally {
             connection.disconnect()
         }
@@ -146,7 +948,7 @@ object SimmuApiClient {
         connection.readTimeout = 60_000
         connection.setRequestProperty("Accept", "application/json")
         connection.setRequestProperty("Authorization", "Bearer $token")
-        if (method == "POST") {
+        if (method == "POST" || method == "PATCH") {
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
         return connection
@@ -164,14 +966,15 @@ object SimmuApiClient {
             ""
         }
         return when (status) {
-            401 -> "The S24 device token was rejected. Check the token in Simmu settings."
-            403 -> if (detail == "possible_sensitive_or_identifying_data") "This message looks private or identifying, so Simmu blocked cloud sharing." else "This device is not allowed to use that Simmu action."
+            401 -> "The S24 device token was rejected. Check your connection in Settings."
+            403 -> if (detail == "possible_sensitive_or_identifying_data")
+                "This message looks private or identifying, so Simmu blocked cloud sharing."
+            else "This device is not allowed to use that Simmu action."
             else -> when (detail) {
-                "cloud_approval_required" -> "KiratsPC is offline. Turn on 'Allow cloud fallback if PC is offline' to send a public question. Private chat history and memories stay local."
+                "cloud_approval_required" -> "Cloud fallback approval is required for this request."
                 "possible_sensitive_or_identifying_data" -> "This message looks private or identifying, so Simmu blocked cloud sharing."
                 else -> if (detail.isNotBlank()) "Simmu API error: $detail" else "Simmu API returned HTTP $status."
             }
         }
     }
 }
-

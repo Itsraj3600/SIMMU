@@ -31,21 +31,19 @@ class TokenStore(context: Context) {
         return generator.generateKey()
     }
 
-    fun saveToken(value: String) {
-        val token = value.trim()
-        require(token.length in 20..256) { "The device token length is invalid." }
+    private fun saveEncrypted(ivKey: String, dataKey: String, value: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())
-        val encrypted = cipher.doFinal(token.toByteArray(StandardCharsets.UTF_8))
+        val encrypted = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
         preferences.edit()
-            .putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .putString(KEY_DATA, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .putString(ivKey, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString(dataKey, Base64.encodeToString(encrypted, Base64.NO_WRAP))
             .apply()
     }
 
-    fun getToken(): String? {
-        val ivText = preferences.getString(KEY_IV, null) ?: return null
-        val dataText = preferences.getString(KEY_DATA, null) ?: return null
+    private fun readEncrypted(ivKey: String, dataKey: String): String? {
+        val ivText = preferences.getString(ivKey, null) ?: return null
+        val dataText = preferences.getString(dataKey, null) ?: return null
         return try {
             val iv = Base64.decode(ivText, Base64.NO_WRAP)
             val encrypted = Base64.decode(dataText, Base64.NO_WRAP)
@@ -53,9 +51,20 @@ class TokenStore(context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, encryptionKey(), GCMParameterSpec(128, iv))
             String(cipher.doFinal(encrypted), StandardCharsets.UTF_8)
         } catch (_: Exception) {
-            clearToken()
             null
         }
+    }
+
+    fun saveToken(value: String) {
+        val token = value.trim()
+        require(token.length in 20..256) { "The device token length is invalid." }
+        saveEncrypted(KEY_IV, KEY_DATA, token)
+    }
+
+    fun getToken(): String? {
+        val v = readEncrypted(KEY_IV, KEY_DATA)
+        if (v == null && preferences.contains(KEY_DATA)) clearToken()
+        return v
     }
 
     fun clearToken() {
@@ -64,6 +73,27 @@ class TokenStore(context: Context) {
             .remove(KEY_DATA)
             .remove(KEY_CONVERSATION)
             .apply()
+    }
+
+    fun saveGeminiLiveKey(apiKey: String) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isBlank()) {
+            clearGeminiLiveKey()
+            return
+        }
+        saveEncrypted(KEY_GEMINI_IV, KEY_GEMINI_DATA, trimmed)
+    }
+
+    fun getGeminiLiveKey(): String? = readEncrypted(KEY_GEMINI_IV, KEY_GEMINI_DATA)
+
+    fun clearGeminiLiveKey() {
+        preferences.edit().remove(KEY_GEMINI_IV).remove(KEY_GEMINI_DATA).apply()
+    }
+
+    fun getLiveVoiceName(): String = preferences.getString(KEY_LIVE_VOICE, "Aoede") ?: "Aoede"
+
+    fun saveLiveVoiceName(name: String) {
+        preferences.edit().putString(KEY_LIVE_VOICE, name).apply()
     }
 
     fun getConversationId(): String? = preferences.getString(KEY_CONVERSATION, null)
@@ -78,6 +108,9 @@ class TokenStore(context: Context) {
         const val KEY_ALIAS = "com.kirxt.simmu.device-token"
         const val KEY_IV = "token_iv"
         const val KEY_DATA = "token_ciphertext"
+        const val KEY_GEMINI_IV = "gemini_live_iv"
+        const val KEY_GEMINI_DATA = "gemini_live_ciphertext"
+        const val KEY_LIVE_VOICE = "gemini_live_voice"
         const val KEY_CONVERSATION = "conversation_id"
     }
 }
