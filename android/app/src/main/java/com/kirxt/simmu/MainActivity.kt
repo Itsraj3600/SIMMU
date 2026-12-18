@@ -173,6 +173,10 @@ import com.kirxt.simmu.security.TokenStore
 import com.kirxt.simmu.ui.AutonomousRunnerDialog
 import com.kirxt.simmu.ui.CapturesScreen
 import com.kirxt.simmu.ui.ConnectorsScreen
+import com.kirxt.simmu.ui.IntegrationsManagerScreen
+import com.kirxt.simmu.ui.AgentStepProgressBar
+import com.kirxt.simmu.ui.CollapsibleActionLog
+import com.kirxt.simmu.ui.GuardedConfirmationCard
 import com.kirxt.simmu.ui.DevicesScreen
 import com.kirxt.simmu.ui.LiveVoiceOverlay
 import com.kirxt.simmu.ui.NotificationRepliesSheet
@@ -1336,7 +1340,10 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                 SimmuScreen.Devices -> DevicesScreen(tokenStore)
                 SimmuScreen.Permissions -> PermissionsApprovalsScreen(tokenStore)
                 SimmuScreen.Vault -> VaultScreen(tokenStore)
-                SimmuScreen.Connectors -> ConnectorsScreen(tokenStore)
+                SimmuScreen.Connectors -> IntegrationsManagerScreen(
+                    tokenStore = tokenStore,
+                    offlineEnabled = SimmuThemeState.offlineEnabled
+                )
                 SimmuScreen.Settings -> CleanSettingsScreen(
                     tokenStore = tokenStore,
                     shizukuConnected = shizukuConnected,
@@ -1757,6 +1764,43 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                             }
                         }
                         pendingFoAction?.let { foAct ->
+                            if (foAct.kind == "guarded_tool") {
+                                item {
+                                    GuardedConfirmationCard(
+                                        toolName = foAct.title.ifBlank { foAct.kind },
+                                        argsSummary = foAct.summary.ifBlank { foAct.body },
+                                        riskReason = "This tool performs an external or mutating action and requires your approval.",
+                                        onApprove = {
+                                            val tok = tokenStore.getToken().orEmpty()
+                                            scope.launch {
+                                                try {
+                                                    withContext(Dispatchers.IO) {
+                                                        api.confirmAgentAction(tok, foAct.actionId, true)
+                                                    }
+                                                    appendMessage(ChatLine("Simmu", "Approved and executed: ${foAct.title}", "Guarded · Executed"))
+                                                } catch (e: Throwable) {
+                                                    appendMessage(ChatLine("Simmu", "Failed to execute guarded action: ${e.message}", "Error"))
+                                                } finally {
+                                                    pendingFoAction = null
+                                                }
+                                            }
+                                        },
+                                        onDeny = {
+                                            val tok = tokenStore.getToken().orEmpty()
+                                            scope.launch {
+                                                runCatching {
+                                                    withContext(Dispatchers.IO) {
+                                                        api.confirmAgentAction(tok, foAct.actionId, false)
+                                                    }
+                                                }
+                                                pendingFoAction = null
+                                                appendMessage(ChatLine("Simmu", "Denied guarded action: ${foAct.title}", "Denied"))
+                                            }
+                                        },
+                                        modifier = Modifier.padding(vertical = 6.dp)
+                                    )
+                                }
+                            } else {
                             item {
                                 val isCall = foAct.kind == "call"
                                 val isAgy = foAct.kind == "antigravity"
@@ -1956,9 +2000,33 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                     }
                                 }
                             }
+                            }
                         }
 
                         if (busy) {
+                            if (!SimmuThemeState.offlineEnabled) {
+                                item {
+                                    AgentStepProgressBar(
+                                        currentStep = liveSteps.size.coerceIn(1, 8),
+                                        maxSteps = 8,
+                                        statusLabel = liveActiveStatus.ifBlank { status },
+                                        onCancel = {
+                                            val tok = tokenStore.getToken().orEmpty()
+                                            scope.launch {
+                                                runCatching {
+                                                    withContext(Dispatchers.IO) {
+                                                        api.cancelAgentRun(tok, conversationId ?: "active")
+                                                    }
+                                                }
+                                                busy = false
+                                                liveSteps = emptyList()
+                                                status = "Agent run cancelled"
+                                            }
+                                        },
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                             item {
                                 // Antigravity-style live step & status tracker
                                 Surface(

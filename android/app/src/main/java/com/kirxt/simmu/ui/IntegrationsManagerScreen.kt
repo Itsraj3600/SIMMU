@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import com.kirxt.simmu.data.IntegrationModule
 import com.kirxt.simmu.data.IntegrationTestResult
 import com.kirxt.simmu.data.SimmuApiClient
+import com.kirxt.simmu.security.TokenStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,6 +36,33 @@ private val INTEGRATION_CATEGORIES = listOf(
     "AI & Memory",
     "Device & Infra"
 )
+
+@Composable
+fun IntegrationsManagerScreen(
+    tokenStore: TokenStore,
+    offlineEnabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val apiClient = remember { SimmuApiClient() }
+    val token = remember { tokenStore.getToken().orEmpty() }
+    Surface(
+        color = Color(0xFF0A0B0E),
+        modifier = modifier.fillMaxSize()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            IntegrationsManagerSection(
+                apiClient = apiClient,
+                token = token,
+                offlineEnabled = offlineEnabled,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
 
 @Composable
 fun IntegrationsManagerSection(

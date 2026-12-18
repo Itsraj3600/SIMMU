@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,13 +41,22 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +66,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kirxt.simmu.data.LocalMemoryStore
+import com.kirxt.simmu.offline.ModelDownloadStatus
+import com.kirxt.simmu.offline.OfflineModelManager
+import kotlinx.coroutines.launch
 
 @Composable
 fun AiStudioSettingsSection() {
@@ -228,6 +242,112 @@ fun AiStudioSettingsSection() {
                             labelColor = SimmuColors.TextSecondary
                         )
                     )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Real On-Device Qwen3-4B Model Downloader
+            val modelScope = rememberCoroutineScope()
+            val modelManager = remember(context) { OfflineModelManager(context) }
+            val dlState by modelManager.state.collectAsState()
+            Surface(
+                color = SimmuColors.SurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Offline Qwen3-4B Model (llama.cpp)", color = SimmuColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(dlState.message, color = SimmuColors.TextSecondary, fontSize = 12.sp)
+                    if (dlState.status == ModelDownloadStatus.DOWNLOADING) {
+                        LinearProgressIndicator(
+                            progress = { (dlState.progressPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = dlState.status != ModelDownloadStatus.DOWNLOADING,
+                            onClick = {
+                                modelScope.launch {
+                                    modelManager.downloadModel(useQ4Fallback = SimmuThemeState.offlineQuant == "q4_k_m", requireWifi = true)
+                                }
+                            }
+                        ) {
+                            Text(
+                                if (dlState.status == ModelDownloadStatus.DOWNLOADED) "Re-verify / Download" else "Download Offline Model",
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Real On-Device SQLite FTS5 Memory Facts Manager
+            val memoryStore = remember(context) { LocalMemoryStore(context) }
+            var memoryQuery by remember { mutableStateOf("") }
+            var newFactText by remember { mutableStateOf("") }
+            var memoryFacts by remember { mutableStateOf(memoryStore.listFacts(25)) }
+            Surface(
+                color = SimmuColors.SurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Local SQLite FTS5 Memory (${memoryFacts.size})", color = SimmuColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = memoryQuery,
+                        onValueChange = {
+                            memoryQuery = it
+                            memoryFacts = memoryStore.searchFacts(it, 25)
+                        },
+                        placeholder = { Text("Search FTS5 memory...", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = newFactText,
+                            onValueChange = { newFactText = it },
+                            placeholder = { Text("Add a fact to remember...", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                if (newFactText.trim().length >= 3) {
+                                    memoryStore.addFact(newFactText.trim())
+                                    newFactText = ""
+                                    memoryFacts = memoryStore.searchFacts(memoryQuery, 25)
+                                }
+                            }
+                        ) {
+                            Text("Add", fontSize = 12.sp)
+                        }
+                    }
+                    memoryFacts.take(8).forEach { fact ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("• ${fact.content}", color = SimmuColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            TextButton(
+                                onClick = {
+                                    memoryStore.deleteFact(fact.id)
+                                    memoryFacts = memoryStore.searchFacts(memoryQuery, 25)
+                                }
+                            ) {
+                                Text("Delete", color = Color(0xFFF87171), fontSize = 11.sp)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -424,6 +544,30 @@ fun SimmuModelRouterSheet(
                             checkedTrackColor = SimmuColors.AccentBlue
                         )
                     )
+                }
+                val routerScope = rememberCoroutineScope()
+                val routerModelMgr = remember(context) { OfflineModelManager(context) }
+                val routerDlState by routerModelMgr.state.collectAsState()
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(routerDlState.message, color = SimmuColors.TextSecondary, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                    TextButton(
+                        enabled = routerDlState.status != ModelDownloadStatus.DOWNLOADING,
+                        onClick = {
+                            routerScope.launch {
+                                routerModelMgr.downloadModel(useQ4Fallback = SimmuThemeState.offlineQuant == "q4_k_m", requireWifi = true)
+                            }
+                        }
+                    ) {
+                        Text(
+                            if (routerDlState.status == ModelDownloadStatus.DOWNLOADED) "Ready" else "Download Offline Model",
+                            fontSize = 12.sp
+                        )
+                    }
                 }
             }
         }
