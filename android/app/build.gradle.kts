@@ -21,12 +21,24 @@ android {
         applicationId = "com.kirxt.simmu"
         minSdk = 26
         targetSdk = 35
-        versionCode = 56
-        versionName = "1.3.2"
+        versionCode = 57
+        versionName = "1.3.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DCMAKE_BUILD_TYPE=Release",
+                    "-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16+i8mm",
+                    "-DGGML_LLAMAFILE=OFF",
+                    "-DGGML_OPENMP=OFF"
+                )
+                cFlags += listOf("-O3", "-DNDEBUG", "-march=armv8.2-a+dotprod+fp16+i8mm")
+                cppFlags += listOf("-O3", "-DNDEBUG", "-march=armv8.2-a+dotprod+fp16+i8mm")
+            }
         }
     }
 

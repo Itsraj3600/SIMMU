@@ -398,7 +398,7 @@ fun SimmuModelRouterSheet(
 
             val providers = listOf(
                 ProviderRowItem("auto", "Auto Router", "Smart routing across Gemini, Groq & homelab", Icons.Rounded.AutoAwesome),
-                ProviderRowItem("gemini", "Gemini", "Gemini 3.8 Flash · fast multimodal & tools", Icons.Rounded.SmartToy),
+                ProviderRowItem("gemini", "Gemini", "Gemini 2.5 Flash · fast multimodal & tools", Icons.Rounded.SmartToy),
                 ProviderRowItem("groq", "Groq", "Ultra-low latency LPU inference", Icons.Rounded.Bolt),
                 ProviderRowItem("openrouter", "OpenRouter", "Multi-model fallback & reasoning", Icons.Rounded.Hub)
             )
@@ -524,75 +524,84 @@ fun SimmuModelRouterSheet(
                 val routerDlState by routerModelMgr.state.collectAsState()
                 val routerEngineState by routerEngine.status.collectAsState()
                 LaunchedEffect(Unit) { routerModelMgr.refreshState() }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Offline Mode (Qwen3-4B)",
-                            color = SimmuColors.TextPrimary,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        val engineSubtitle = when {
-                            !SimmuThemeState.offlineEnabled -> "Unloaded · 0 MB RAM · Galaxy S24"
-                            routerEngineState.state == EngineLifecycleState.LOADING -> "Loading model…"
-                            routerEngineState.state == EngineLifecycleState.READY -> {
-                                val gb = String.format("%.1f", routerEngineState.estimatedRamMb / 1024f)
-                                "Ready · $gb GB RAM · ${routerEngineState.activeModelFile ?: "Qwen3-4B"}"
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Offline Mode (Qwen3-4B)",
+                                color = SimmuColors.TextPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            val engineSubtitle = when {
+                                !SimmuThemeState.offlineEnabled -> "Unloaded · 0 MB RAM · Galaxy S24"
+                                routerEngineState.state == EngineLifecycleState.LOADING -> "Loading model…"
+                                routerEngineState.state == EngineLifecycleState.READY -> {
+                                    val gb = String.format("%.1f", routerEngineState.estimatedRamMb / 1024f)
+                                    "Ready · $gb GB RAM · ${routerEngineState.activeModelFile ?: "Qwen3-4B"}"
+                                }
+                                routerEngineState.state == EngineLifecycleState.ERROR ->
+                                    routerEngineState.lastError ?: "Failed to load offline model"
+                                else -> "Active · ${SimmuThemeState.offlineQuant.uppercase()} · local inference"
                             }
-                            routerEngineState.state == EngineLifecycleState.ERROR ->
-                                routerEngineState.lastError ?: "Failed to load offline model"
-                            else -> "Active · ${SimmuThemeState.offlineQuant.uppercase()} · local inference"
+                            Text(
+                                engineSubtitle,
+                                color = if (routerEngineState.state == EngineLifecycleState.ERROR && SimmuThemeState.offlineEnabled) SimmuColors.AccentCoral else SimmuColors.TextSecondary,
+                                fontSize = 12.sp
+                            )
                         }
-                        Text(
-                            engineSubtitle,
-                            color = if (routerEngineState.state == EngineLifecycleState.ERROR && SimmuThemeState.offlineEnabled) SimmuColors.AccentCoral else SimmuColors.TextSecondary,
-                            fontSize = 12.sp
+                        Switch(
+                            checked = SimmuThemeState.offlineEnabled,
+                            onCheckedChange = { enabled ->
+                                SimmuThemeState.updateOfflineEnabled(context, enabled)
+                                if (enabled) {
+                                    routerScope.launch {
+                                        routerModelMgr.refreshState()
+                                        routerEngine.loadIfNeeded()
+                                    }
+                                } else {
+                                    routerEngine.unload()
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = SimmuThemeState.accentPreset.onAccent,
+                                checkedTrackColor = SimmuColors.AccentBlue
+                            )
                         )
                     }
-                    Switch(
-                        checked = SimmuThemeState.offlineEnabled,
-                        onCheckedChange = { enabled ->
-                            SimmuThemeState.updateOfflineEnabled(context, enabled)
-                            if (enabled) {
-                                routerScope.launch {
-                                    routerModelMgr.refreshState()
-                                    routerEngine.loadIfNeeded()
+                    HorizontalDivider(color = SimmuColors.Border, modifier = Modifier.padding(horizontal = 14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(routerDlState.message, color = SimmuColors.TextSecondary, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                        if (routerDlState.status == ModelDownloadStatus.DOWNLOADED) {
+                            Text(
+                                "Downloaded",
+                                color = Color(0xFF4ADE80),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        } else {
+                            TextButton(
+                                enabled = routerDlState.status != ModelDownloadStatus.DOWNLOADING,
+                                onClick = {
+                                    routerScope.launch {
+                                        routerModelMgr.downloadModel(useQ4Fallback = SimmuThemeState.offlineQuant == "q4_k_m", requireWifi = true)
+                                    }
                                 }
-                            } else {
-                                routerEngine.unload()
-                            }
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = SimmuThemeState.accentPreset.onAccent,
-                            checkedTrackColor = SimmuColors.AccentBlue
-                        )
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(routerDlState.message, color = SimmuColors.TextSecondary, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
-                    TextButton(
-                        enabled = routerDlState.status != ModelDownloadStatus.DOWNLOADING,
-                        onClick = {
-                            routerScope.launch {
-                                routerModelMgr.downloadModel(useQ4Fallback = SimmuThemeState.offlineQuant == "q4_k_m", requireWifi = true)
+                            ) {
+                                Text("Download Offline Model", fontSize = 12.sp)
                             }
                         }
-                    ) {
-                        Text(
-                            if (routerDlState.status == ModelDownloadStatus.DOWNLOADED) "Ready" else "Download Offline Model",
-                            fontSize = 12.sp
-                        )
                     }
                 }
             }

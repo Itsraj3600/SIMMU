@@ -2014,6 +2014,7 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                     showStepCounter = !isOfflineRun,
                                     onCancel = {
                                         if (isOfflineRun) {
+                                            com.kirxt.simmu.offline.OfflineLlamaEngine.getInstance(context).cancelGeneration()
                                             busy = false
                                             liveSteps = emptyList()
                                             status = "Local generation cancelled"

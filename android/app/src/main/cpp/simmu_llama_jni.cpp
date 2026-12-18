@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -14,6 +15,8 @@ static std::once_flag g_llama_backend_init_flag;
 struct SimmuLlamaHandle {
     llama_model *model = nullptr;
     llama_context *ctx = nullptr;
+    std::atomic<bool> cancelRequested{false};
+    std::mutex execMutex;
 };
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -46,6 +49,7 @@ Java_com_kirxt_simmu_offline_LlamaNativeBridge_nativeLoadModel(
 
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = static_cast<uint32_t>(nCtx > 0 ? nCtx : 4096);
+    cparams.n_batch = 256;
     cparams.n_threads = nThreads > 0 ? nThreads : 4;
     cparams.n_threads_batch = cparams.n_threads;
 
@@ -56,9 +60,22 @@ Java_com_kirxt_simmu_offline_LlamaNativeBridge_nativeLoadModel(
         return 0;
     }
 
-    auto *handle = new SimmuLlamaHandle{model, ctx};
-    LOGI("Loaded GGUF model %s successfully (n_ctx=%u, threads=%d)", pathStr.c_str(), cparams.n_ctx, cparams.n_threads);
+    auto *handle = new SimmuLlamaHandle();
+    handle->model = model;
+    handle->ctx = ctx;
+    LOGI("Loaded GGUF model %s successfully (n_ctx=%u, n_batch=%u, threads=%d)", pathStr.c_str(), cparams.n_ctx, cparams.n_batch, cparams.n_threads);
     return reinterpret_cast<jlong>(handle);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_kirxt_simmu_offline_LlamaNativeBridge_nativeCancel(
+        JNIEnv * /* env */,
+        jobject /* thiz */,
+        jlong contextPtr) {
+    auto *handle = reinterpret_cast<SimmuLlamaHandle *>(contextPtr);
+    if (!handle) return;
+    handle->cancelRequested.store(true);
+    LOGI("Cancel requested for active generation");
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -68,10 +85,20 @@ Java_com_kirxt_simmu_offline_LlamaNativeBridge_nativeUnloadModel(
         jlong contextPtr) {
     auto *handle = reinterpret_cast<SimmuLlamaHandle *>(contextPtr);
     if (!handle) return;
-    if (handle->ctx) llama_free(handle->ctx);
-    if (handle->model) llama_model_free(handle->model);
+    handle->cancelRequested.store(true);
+    {
+        std::lock_guard<std::mutex> lock(handle->execMutex);
+        if (handle->ctx) {
+            llama_free(handle->ctx);
+            handle->ctx = nullptr;
+        }
+        if (handle->model) {
+            llama_model_free(handle->model);
+            handle->model = nullptr;
+        }
+    }
     delete handle;
-    LOGI("Unloaded GGUF model and freed native RAM");
+    LOGI("Unloaded GGUF model and freed native RAM safely");
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -90,12 +117,21 @@ Java_com_kirxt_simmu_offline_LlamaNativeBridge_nativeGenerateStream(
     jmethodID onComplete = env->GetMethodID(cbClass, "onComplete", "()V");
     jmethodID onError = env->GetMethodID(cbClass, "onError", "(Ljava/lang/String;)V");
 
-    if (!handle || !handle->ctx || !handle->model) {
+    if (!handle) {
         jstring err = env->NewStringUTF("Model context not loaded");
         env->CallVoidMethod(callback, onError, err);
         env->DeleteLocalRef(err);
         return;
     }
+
+    std::lock_guard<std::mutex> lock(handle->execMutex);
+    if (!handle->ctx || !handle->model) {
+        jstring err = env->NewStringUTF("Model context was unloaded");
+        env->CallVoidMethod(callback, onError, err);
+        env->DeleteLocalRef(err);
+        return;
+    }
+    handle->cancelRequested.store(false);
 
     const char *promptCStr = env->GetStringUTFChars(jPrompt, nullptr);
     std::string prompt(promptCStr ? promptCStr : "");
@@ -115,6 +151,11 @@ Java_com_kirxt_simmu_offline_LlamaNativeBridge_nativeGenerateStream(
     tokens.resize(std::max(0, nTokens));
 
     llama_kv_self_clear(handle->ctx);
+    if (handle->cancelRequested.load()) {
+        env->CallVoidMethod(callback, onComplete);
+        return;
+    }
+
     llama_batch batch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
     if (llama_decode(handle->ctx, batch) != 0) {
         jstring err = env->NewStringUTF("Prompt decode failed");
@@ -129,8 +170,12 @@ Java_com_kirxt_simmu_offline_LlamaNativeBridge_nativeGenerateStream(
     llama_sampler_chain_add(sampler, llama_sampler_init_temp(temperature));
     llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
 
-    const int limit = maxTokens > 0 ? maxTokens : 512;
+    const int limit = maxTokens > 0 ? maxTokens : 256;
     for (int i = 0; i < limit; ++i) {
+        if (handle->cancelRequested.load()) {
+            LOGI("Generation loop cancelled at token %d", i);
+            break;
+        }
         llama_token next = llama_sampler_sample(sampler, handle->ctx, -1);
         if (llama_vocab_is_eog(vocab, next)) break;
 
@@ -145,6 +190,7 @@ Java_com_kirxt_simmu_offline_LlamaNativeBridge_nativeGenerateStream(
             }
         }
 
+        if (handle->cancelRequested.load()) break;
         llama_batch nextBatch = llama_batch_get_one(&next, 1);
         if (llama_decode(handle->ctx, nextBatch) != 0) break;
     }

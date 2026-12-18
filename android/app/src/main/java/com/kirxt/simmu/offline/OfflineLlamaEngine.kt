@@ -3,7 +3,9 @@ package com.kirxt.simmu.offline
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -38,6 +41,7 @@ object LlamaNativeBridge {
     }
 
     external fun nativeLoadModel(modelPath: String, nCtx: Int, nThreads: Int): Long
+    external fun nativeCancel(contextPtr: Long)
     external fun nativeUnloadModel(contextPtr: Long)
     external fun nativeGenerateStream(
         contextPtr: Long,
@@ -98,6 +102,7 @@ class OfflineLlamaEngine private constructor(private val context: Context) {
     }
 
     private val mutex = Mutex()
+    private val lifecycleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var nativeCtxPtr: Long = 0L
 
@@ -141,7 +146,7 @@ class OfflineLlamaEngine private constructor(private val context: Context) {
         return withContext(Dispatchers.IO) {
             for (file in candidates) {
                 try {
-                    val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+                    val threads = 4
                     val ptr = if (LlamaNativeBridge.isNativeLoaded) {
                         LlamaNativeBridge.nativeLoadModel(file.absolutePath, N_CTX, threads)
                     } else {
@@ -173,8 +178,20 @@ class OfflineLlamaEngine private constructor(private val context: Context) {
         }
     }
 
+    fun cancelGeneration() {
+        val ptr = nativeCtxPtr
+        if (ptr != 0L && LlamaNativeBridge.isNativeLoaded) {
+            runCatching { LlamaNativeBridge.nativeCancel(ptr) }
+        }
+    }
+
     fun unload() {
-        unloadInternal()
+        cancelGeneration()
+        lifecycleScope.launch {
+            mutex.withLock {
+                unloadInternal()
+            }
+        }
     }
 
     private fun unloadInternal() {
@@ -182,6 +199,7 @@ class OfflineLlamaEngine private constructor(private val context: Context) {
         nativeCtxPtr = 0L
         if (ptr != 0L && LlamaNativeBridge.isNativeLoaded) {
             try {
+                LlamaNativeBridge.nativeCancel(ptr)
                 LlamaNativeBridge.nativeUnloadModel(ptr)
             } catch (t: Throwable) {
                 Log.w(TAG, "Error unloading native context: ${t.message}")
@@ -222,19 +240,27 @@ class OfflineLlamaEngine private constructor(private val context: Context) {
             append("<|im_start|>user\n")
             append(userMessage.trim())
             append("<|im_end|>\n")
-            append("<|im_start|>assistant\n")
+            append("<|im_start|>assistant\n<think>\n\n</think>\n")
         }
 
         if (LlamaNativeBridge.isNativeLoaded && nativeCtxPtr != 0L) {
+            val rawBuffer = StringBuilder()
+            var emittedLength = 0
             LlamaNativeBridge.nativeGenerateStream(
                 contextPtr = nativeCtxPtr,
                 prompt = prompt,
                 temperature = TEMPERATURE,
                 topP = TOP_P,
-                maxTokens = 768,
+                maxTokens = 256,
                 callback = object : LlamaNativeBridge.TokenCallback {
                     override fun onToken(token: String) {
-                        trySend(token)
+                        rawBuffer.append(token)
+                        val cleaned = stripThinkBlocks(rawBuffer.toString())
+                        if (cleaned.length > emittedLength) {
+                            val delta = cleaned.substring(emittedLength)
+                            emittedLength = cleaned.length
+                            trySend(delta)
+                        }
                     }
 
                     override fun onComplete() {
@@ -258,4 +284,13 @@ class OfflineLlamaEngine private constructor(private val context: Context) {
 
         awaitClose { }
     }.flowOn(Dispatchers.IO)
+
+    private fun stripThinkBlocks(text: String): String {
+        var s = text.replace(Regex("(?s)<think>.*?</think>\\s*"), "")
+        val openIdx = s.indexOf("<think>")
+        if (openIdx >= 0) {
+            s = s.substring(0, openIdx)
+        }
+        return s
+    }
 }
