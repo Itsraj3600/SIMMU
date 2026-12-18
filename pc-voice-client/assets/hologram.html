@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Simmu Hologram Studio</title>
+<style>
+:root{color-scheme:dark;--cyan:#76dcff;--opacity:1;--glow:65;--scan:35;--particles:40;--edge:55}
+*{box-sizing:border-box}body{margin:0;background:#03080d;color:#d9f4ff;font:14px "Segoe UI",sans-serif;overflow:hidden}
+#app{height:100vh;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;padding:16px}
+#stage{position:relative;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;border:1px solid #16384b;border-radius:18px;background:radial-gradient(ellipse at 50% 45%,#102737 0,#06111b 48%,#020609 100%);overflow:hidden}
+#portrait{display:none}#model-status{z-index:2;text-align:center;color:var(--cyan);padding:24px;max-width:420px}#model-status h3{letter-spacing:.22em;font-size:14px}#model-status p{color:#d9f4ff;font-size:13px}#model-status small{color:#7795a8}.orb{width:90px;height:90px;margin:0 auto 22px;border:1px solid var(--cyan);border-radius:50%;box-shadow:0 0 26px color-mix(in srgb,var(--cyan),transparent 25%),inset 0 0 22px color-mix(in srgb,var(--cyan),transparent 60%);position:relative}.orb:before,.orb:after{content:"";position:absolute;inset:13px;border:1px dashed var(--cyan);border-radius:50%;transform:rotateX(65deg)}.orb:after{transform:rotateY(65deg)}
+#scanlines{position:absolute;inset:0;z-index:3;pointer-events:none;opacity:calc(var(--scan)*.006);background:repeating-linear-gradient(to bottom,transparent 0 3px,rgba(118,220,255,.35) 4px,transparent 5px);mix-blend-mode:screen}
+#vignette{position:absolute;inset:0;z-index:4;pointer-events:none;background:radial-gradient(ellipse,transparent 50%,rgba(0,8,15,.55) 100%)}
+#particles{position:absolute;inset:0;width:100%;height:100%;z-index:5;pointer-events:none}
+#state{position:absolute;left:20px;top:18px;z-index:6;letter-spacing:.22em;color:var(--cyan);font-size:11px}
+#panel{overflow:auto;border:1px solid #16384b;border-radius:18px;background:#08131d;padding:18px}
+h2{font-size:16px;letter-spacing:.18em;margin:0 0 4px;color:var(--cyan)}.sub{font-size:11px;color:#7795a8;margin:0 0 18px}
+.group{padding:13px 0;border-top:1px solid #183142}.group:first-of-type{border-top:0}
+label{display:flex;justify-content:space-between;gap:8px;margin-bottom:7px;color:#c9e8f5;font-size:12px}
+output{color:var(--cyan);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:#76dcff}
+select,button{width:100%;background:#102536;color:#d9f4ff;border:1px solid #28516a;border-radius:8px;padding:9px;margin-top:5px}
+input[type=color]{width:100%;height:34px;background:#102536;border:1px solid #28516a;border-radius:8px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+button{cursor:pointer}button:hover{border-color:var(--cyan)}.small{font-size:11px;color:#7795a8;line-height:1.5}
+@media(max-width:760px){#app{grid-template-columns:1fr;grid-template-rows:minmax(220px,1fr) 42vh;overflow:auto}body{overflow:auto}#panel{min-height:0}}
+</style></head>
+<body><div id="app">
+<section id="stage"><div id="state">SIMMU • 3D AVATAR WORKSPACE</div><div id="model-status"><div class="orb"></div><h3>3D AVATAR WORKSPACE</h3><p>Source photos collected from Immich</p><small>Photorealistic 3D reconstruction is not generated yet.</small></div><div id="scanlines"></div><div id="vignette"></div><canvas id="particles"></canvas></section>
+<aside id="panel"><h2>HOLOGRAM STUDIO</h2><p class="sub">LIVE PREVIEW · SETTINGS SAVE AUTOMATICALLY</p>
+<div class="group"><label>Preset</label><select id="preset"><option value="realistic">Realistic</option><option value="projection">3D Projection</option><option value="particle">Particle</option><option value="glass">Glass</option></select></div>
+<div class="group"><label>Opacity <output id="opacityOut">100%</output></label><input id="opacity" type="range" min="0" max="100" value="100"></div>
+<div class="group"><label>Glow intensity <output id="glowOut">65%</output></label><input id="glow" type="range" min="0" max="100" value="65"></div>
+<div class="group"><label>Scan-line intensity <output id="scanOut">35%</output></label><input id="scan" type="range" min="0" max="100" value="35"></div>
+<div class="group"><label>Particle density <output id="particlesOut">40%</output></label><input id="particles" type="range" min="0" max="100" value="40"></div>
+<div class="group"><label>Edge intensity <output id="edgeOut">55%</output></label><input id="edge" type="range" min="0" max="100" value="55"></div>
+<div class="group"><label>Hologram colour</label><input id="color" type="color" value="#76dcff"></div>
+<div class="group"><label>Assistant state preview</label><select id="stateSelect"><option>Standby</option><option>Listening</option><option>Thinking</option><option>Speaking</option></select></div>
+<div class="group row"><button id="reset">Reset defaults</button><button id="export">Export settings</button></div>
+<p class="small">The original Immich photo is kept separately and never overwritten. This preview applies effects in real time; opacity is 100% by default.</p>
+</aside></div>
+<script>
+const ids=['opacity','glow','scan','particles','edge','color'];
+const defaults={opacity:100,glow:65,scan:35,particles:40,edge:55,color:'#76dcff',preset:'realistic',state:'Standby'};
+const presets={
+ realistic:{glow:35,scan:10,particles:5,edge:35,color:'#76dcff'},
+ projection:{glow:80,scan:65,particles:45,edge:70,color:'#76dcff'},
+ particle:{glow:70,scan:15,particles:90,edge:55,color:'#a78bfa'},
+ glass:{glow:25,scan:0,particles:0,edge:20,color:'#ffffff'}
+};
+function settings(){let s={};ids.forEach(k=>s[k]=k==='color'?document.getElementById(k).value:Number(document.getElementById(k).value));s.preset=document.getElementById('preset').value;s.state=document.getElementById('stateSelect').value;return s}
+function apply(s){ids.forEach(k=>{if(s[k]!==undefined)document.getElementById(k).value=s[k]});if(s.preset)document.getElementById('preset').value=s.preset;if(s.state)document.getElementById('stateSelect').value=s.state;
+ids.forEach(k=>{let el=document.getElementById(k),out=document.getElementById(k+'Out');if(out)out.textContent=el.value+'%'});let v=settings();document.documentElement.style.setProperty('--opacity',v.opacity/100);document.documentElement.style.setProperty('--glow',v.glow);document.documentElement.style.setProperty('--scan',v.scan);document.documentElement.style.setProperty('--edge',v.edge);document.documentElement.style.setProperty('--cyan',v.color);document.getElementById('state').textContent='SIMMU • HOLOGRAM '+v.state.toUpperCase();drawParticles(v.particles);localStorage.setItem('simmu-hologram-settings',JSON.stringify(v))}
+ids.forEach(k=>document.getElementById(k).addEventListener('input',()=>apply(settings())));
+document.getElementById('preset').addEventListener('change',e=>{let p=presets[e.target.value];apply({...settings(),...p,preset:e.target.value})});
+document.getElementById('stateSelect').addEventListener('change',()=>apply(settings()));
+document.getElementById('reset').addEventListener('click',()=>apply(defaults));
+document.getElementById('export').addEventListener('click',()=>{let blob=new Blob([JSON.stringify(settings(),null,2)],{type:'application/json'});let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='hologram-settings.json';a.click();URL.revokeObjectURL(a.href)});
+const canvas=document.getElementById('particles'),ctx=canvas.getContext('2d');let dots=[];
+function drawParticles(level){let r=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;canvas.width=r.width*dpr;canvas.height=r.height*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);dots=Array.from({length:Math.round(level*.55)},()=>({x:Math.random()*r.width,y:Math.random()*r.height,a:.15+Math.random()*.5,s:.5+Math.random()*1.5}));ctx.clearRect(0,0,r.width,r.height);dots.forEach(p=>{ctx.beginPath();ctx.arc(p.x,p.y,p.s,0,Math.PI*2);ctx.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--cyan').trim();ctx.globalAlpha=p.a;ctx.fill()});ctx.globalAlpha=1}
+window.addEventListener('resize',()=>drawParticles(settings().particles));
+try{let saved=JSON.parse(localStorage.getItem('simmu-hologram-settings')||'null');if(saved && Number(saved.opacity)===0)saved.opacity=100;apply(saved||defaults)}catch(e){apply(defaults)}
+</script></body></html>

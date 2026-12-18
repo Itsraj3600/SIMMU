@@ -1,0 +1,14 @@
+# Packages the phase-1 audio engine itself needs. These are the exact versions it was TESTED with
+# (Python 3.12 / Linux sandbox). PyPI publishes cp314 win_amd64 wheels for numpy, scipy and onnxruntime
+# at these versions; sounddevice is pure Python. Not run on Python 3.14 / Windows by me.
+#
+# If your PC already has working versions, DO NOT downgrade: run  python tools/check_env.py  and
+# `pip install --dry-run -r requirements-phase1.txt` first, and keep what already works with
+# faster-whisper / sherpa-onnx / vosk.
+numpy==2.5.4
+scipy==1.18.1
+onnxruntime==1.31.0
+sounddevice==0.5.6
+
+# Already used by the ORIGINAL wake_listener.py and deliberately NOT pinned here (I have not seen your
+# installed versions): vosk, faster-whisper (ctranslate2), sherpa-onnx.

@@ -1,0 +1,75 @@
+﻿{
+    "schema_version":  1,
+    "profile_name":  "Default",
+    "enabled":  true,
+    "opacity":  100,
+    "hologram_style":  "realistic_edges",
+    "color":  "#76DCFF",
+    "glow_intensity":  65,
+    "scanline_intensity":  35,
+    "particle_density":  40,
+    "edge_intensity":  55,
+    "background_transparency":  100,
+    "scale":  100,
+    "position":  "center",
+    "states":  {
+                   "standby":  {
+                                   "visible":  false,
+                                   "opacity":  100,
+                                   "scale":  75
+                               },
+                   "listening":  {
+                                     "visible":  true,
+                                     "opacity":  100,
+                                     "scale":  100
+                                 },
+                   "thinking":  {
+                                    "visible":  true,
+                                    "opacity":  100,
+                                    "scale":  100
+                                },
+                   "speaking":  {
+                                    "visible":  true,
+                                    "opacity":  100,
+                                    "scale":  100
+                                }
+               },
+    "presets":  [
+                    {
+                        "name":  "Realistic",
+                        "color":  "#76DCFF",
+                        "particles":  5,
+                        "edges":  35,
+                        "style":  "realistic_edges",
+                        "glow":  35,
+                        "scanlines":  10
+                    },
+                    {
+                        "name":  "Projection",
+                        "color":  "#76DCFF",
+                        "particles":  45,
+                        "edges":  70,
+                        "style":  "3d_projection",
+                        "glow":  80,
+                        "scanlines":  65
+                    },
+                    {
+                        "name":  "Particle",
+                        "color":  "#A78BFA",
+                        "particles":  90,
+                        "edges":  55,
+                        "style":  "particle",
+                        "glow":  70,
+                        "scanlines":  15
+                    },
+                    {
+                        "name":  "Glass",
+                        "color":  "#FFFFFF",
+                        "particles":  0,
+                        "edges":  20,
+                        "style":  "glass",
+                        "glow":  25,
+                        "scanlines":  0
+                    }
+                ]
+}

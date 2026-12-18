@@ -1,0 +1,291 @@
+TEST RESULTS - simmu_audio_engine_phase1_fixed.zip
+Generated: 2026-11-14T22:31Z  |  Linux sandbox, Python 3.12.3, 1 CPU core  (NOT your PC / not Python 3.14 / not Windows)
+
+=============================== 1. DIAGNOSIS of the reported 40 passed / 33 failed ===============================
+Reproduced on the FIRST zip (before this fix) in a clean venv:
+  - all pinned packages installed, model + fixtures present .............. 73 passed
+  - src/models/silero_vad.onnx absent ................................... 33 failed, 40 passed
+  - onnxruntime not installed ........................................... 33 failed, 40 passed
+  - soundfile not installed ............................................. collection error (conftest import)
+  - tests/fixtures absent ............................................... 45 passed, 28 errors
+The first ZIP did contain the model (2,327,524 bytes) and both fixtures (verified with 'unzip -l' and by hash); the
+33/40 split is exactly the signature of 'model or onnxruntime missing in the environment that ran pytest'.
+Root cause of the packaging problem: nothing detected or explained it. Fixed by preflight + checksums + fetch fallback.
+
+=============================== 2. PREFLIGHT BEHAVIOUR (new) ===============================
+Model missing -> pytest stops once, before any test:
+    PACKAGE PREFLIGHT FAILED - tests were not run.
+      MISSING FILE: src/models/silero_vad.onnx
+        Restore the model: re-extract the ZIP, or run  python tools/fetch_silero_model.py
+onnxruntime missing -> pytest stops once:
+      PACKAGES NOT IMPORTABLE: onnxruntime (ModuleNotFoundError: No module named 'onnxruntime')
+        Install the pinned packages ...: python -m pip install -r requirements-dev.txt
+tools/fetch_silero_model.py: downloaded silero-vad 6.2.3 wheel from PyPI, PyPI SHA-256 and pinned model SHA-256 verified,
+    result byte-identical (cmp) to src/models/silero_vad.onnx; second run reported 'already present and verified'.
+
+=============================== 3. CLEAN-ROOM RUN (the result that matters) ===============================
+Procedure: unzip the candidate ZIP into a NEW directory (/tmp/cleanB); move my development folders out of the way
+(original audit extract, downloaded wheels/fixtures, first-delivery build dir); run with an EMPTY environment
+(env -i, no PYTHONPATH) from cwd '/'; 'python tools/run_clean_tests.py -s --durations=5' created a brand-new venv
+and installed ONLY the pinned requirements from PyPI. my development paths appear 0 times in the log below.
+Exit code of run_clean_tests.py: 0
+----------------------------------------------------------------------------------------------------
++ /usr/bin/python3 -m venv /tmp/cleanB/simmu-audio-engine-phase1/.venv-test
++ /tmp/cleanB/simmu-audio-engine-phase1/.venv-test/bin/python -m pip install --disable-pip-version-check -r requirements-dev.txt
+Collecting numpy==2.5.4 (from -r requirements-phase1.txt (line 8))
+  Downloading numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (6.6 kB)
+Collecting scipy==1.18.1 (from -r requirements-phase1.txt (line 9))
+  Downloading scipy-1.18.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl.metadata (62 kB)
+     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 62.4/62.4 kB 19.0 MB/s eta 0:00:00
+Collecting onnxruntime==1.31.0 (from -r requirements-phase1.txt (line 10))
+  Downloading onnxruntime-1.31.0-cp312-cp312-manylinux_2_28_x86_64.whl.metadata (5.7 kB)
+Collecting sounddevice==0.5.6 (from -r requirements-phase1.txt (line 11))
+  Downloading sounddevice-0.5.6-py3-none-any.whl.metadata (1.4 kB)
+Collecting pytest==9.2.0 (from -r requirements-dev.txt (line 2))
+  Downloading pytest-9.2.0-py3-none-any.whl.metadata (7.9 kB)
+Collecting soundfile==0.14.0 (from -r requirements-dev.txt (line 3))
+  Downloading soundfile-0.14.0-py2.py3-none-manylinux_2_28_x86_64.whl.metadata (18 kB)
+Collecting flatbuffers (from onnxruntime==1.31.0->-r requirements-phase1.txt (line 10))
+  Downloading flatbuffers-25.12.19-py2.py3-none-any.whl.metadata (1.0 kB)
+Collecting packaging (from onnxruntime==1.31.0->-r requirements-phase1.txt (line 10))
+  Downloading packaging-26.3-py3-none-any.whl.metadata (3.5 kB)
+Collecting protobuf>=4.25.8 (from onnxruntime==1.31.0->-r requirements-phase1.txt (line 10))
+  Downloading protobuf-7.36.2-cp310-abi3-manylinux2014_x86_64.whl.metadata (595 bytes)
+Collecting cffi (from sounddevice==0.5.6->-r requirements-phase1.txt (line 11))
+  Downloading cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl.metadata (2.5 kB)
+Collecting iniconfig>=2 (from pytest==9.2.0->-r requirements-dev.txt (line 2))
+  Downloading iniconfig-2.3.1-py3-none-any.whl.metadata (2.8 kB)
+Collecting pluggy<2,>=1.6 (from pytest==9.2.0->-r requirements-dev.txt (line 2))
+  Downloading pluggy-1.7.0-py3-none-any.whl.metadata (5.0 kB)
+Collecting pygments>=2.15 (from pytest==9.2.0->-r requirements-dev.txt (line 2))
+  Downloading pygments-2.21.0-py3-none-any.whl.metadata (2.5 kB)
+Collecting typing-extensions (from soundfile==0.14.0->-r requirements-dev.txt (line 3))
+  Downloading typing_extensions-4.16.0-py3-none-any.whl.metadata (3.3 kB)
+Collecting pycparser (from cffi->sounddevice==0.5.6->-r requirements-phase1.txt (line 11))
+  Downloading pycparser-3.12-py3-none-any.whl.metadata (9.7 kB)
+Downloading numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (16.7 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 16.7/16.7 MB 14.4 MB/s eta 0:00:00
+Downloading scipy-1.18.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl (35.3 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 35.3/35.3 MB 14.8 MB/s eta 0:00:00
+Downloading onnxruntime-1.31.0-cp312-cp312-manylinux_2_28_x86_64.whl (23.8 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 23.8/23.8 MB 26.8 MB/s eta 0:00:00
+Downloading sounddevice-0.5.6-py3-none-any.whl (32 kB)
+Downloading pytest-9.2.0-py3-none-any.whl (411 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 411.8/411.8 kB 27.8 MB/s eta 0:00:00
+Downloading soundfile-0.14.0-py2.py3-none-manylinux_2_28_x86_64.whl (1.3 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.3/1.3 MB 30.1 MB/s eta 0:00:00
+Downloading cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl (221 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 221.8/221.8 kB 35.3 MB/s eta 0:00:00
+Downloading iniconfig-2.3.1-py3-none-any.whl (7.6 kB)
+Downloading packaging-26.3-py3-none-any.whl (129 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 130.0/130.0 kB 42.0 MB/s eta 0:00:00
+Downloading pluggy-1.7.0-py3-none-any.whl (27 kB)
+Downloading protobuf-7.36.2-cp310-abi3-manylinux2014_x86_64.whl (343 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 343.2/343.2 kB 36.9 MB/s eta 0:00:00
+Downloading pygments-2.21.0-py3-none-any.whl (1.3 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 1.3/1.3 MB 29.8 MB/s eta 0:00:00
+Downloading flatbuffers-25.12.19-py2.py3-none-any.whl (26 kB)
+Downloading typing_extensions-4.16.0-py3-none-any.whl (45 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 45.6/45.6 kB 6.7 MB/s eta 0:00:00
+Downloading pycparser-3.12-py3-none-any.whl (62 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 62.6/62.6 kB 7.5 MB/s eta 0:00:00
+Installing collected packages: flatbuffers, typing-extensions, pygments, pycparser, protobuf, pluggy, packaging, numpy, iniconfig, scipy, pytest, onnxruntime, cffi, soundfile, sounddevice
+Successfully installed cffi-2.1.1 flatbuffers-25.12.19 iniconfig-2.3.1 numpy-2.5.4 onnxruntime-1.31.0 packaging-26.3 pluggy-1.7.0 protobuf-7.36.2 pycparser-3.12 pygments-2.21.0 pytest-9.2.0 scipy-1.18.1 sounddevice-0.5.6 soundfile-0.14.0 typing-extensions-4.16.0
++ /tmp/cleanB/simmu-audio-engine-phase1/.venv-test/bin/python tools/verify_package.py
+Python 3.12.3  |  package root: /tmp/cleanB/simmu-audio-engine-phase1
+PREFLIGHT: OK
++ /tmp/cleanB/simmu-audio-engine-phase1/.venv-test/bin/python -m pytest tests -v -s --durations=5
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0 -- /tmp/cleanB/simmu-audio-engine-phase1/.venv-test/bin/python
+rootdir: /tmp/cleanB/simmu-audio-engine-phase1
+configfile: pytest.ini
+collecting ... collected 73 items
+
+tests/test_capture_and_privacy.py::test_capture_uses_original_stream_parameters_and_callback_only_copies PASSED
+tests/test_capture_and_privacy.py::test_audio_callback_is_fast_enough_for_realtime callback timing (us): {'callbacks': 2000, 'portaudio_input_overflows': 0, 'other_status_flags': 0, 'callback_us_avg': 4.5, 'callback_us_max': 323.3}
+PASSED
+tests/test_capture_and_privacy.py::test_capture_modules_import_no_inference_and_no_network PASSED
+tests/test_capture_and_privacy.py::test_no_module_uses_network_libraries PASSED
+tests/test_capture_and_privacy.py::test_no_module_writes_audio_or_files PASSED
+tests/test_capture_and_privacy.py::test_no_credentials_or_hosts_in_new_sources PASSED
+tests/test_pipeline.py::test_gate_passthrough_and_capture_and_lifecycle_lines PASSED
+tests/test_pipeline.py::test_gate_capture_is_per_thread PASSED
+tests/test_pipeline.py::test_cancelled_speculative_job_prints_nothing_committed_prints_once_in_order PASSED
+tests/test_pipeline.py::test_commit_before_decode_finishes_releases_on_completion PASSED
+tests/test_pipeline.py::test_worker_survives_exceptions Traceback (most recent call last):
+  File "/tmp/cleanB/simmu-audio-engine-phase1/src/pipeline.py", line 155, in _run
+    self._process(job.clip)
+  File "/tmp/cleanB/simmu-audio-engine-phase1/tests/test_pipeline.py", line 112, in process
+    raise RuntimeError("boom")
+RuntimeError: boom
+PASSED
+tests/test_pipeline.py::test_engine_with_resume_prints_exactly_one_result_per_utterance PASSED
+tests/test_pipeline.py::test_no_audio_loss_while_recognition_is_busy PASSED
+tests/test_pipeline.py::test_consumer_stall_overflow_then_recovery PASSED
+tests/test_resampler.py::test_chunked_equals_one_shot_for_awkward_chunk_sizes PASSED
+tests/test_resampler.py::test_output_length_and_continuity_no_block_edge_clicks PASSED
+tests/test_resampler.py::test_frequency_response_passband_and_alias_rejection PASSED
+tests/test_resampler.py::test_matches_scipy_resample_poly_on_speech PASSED
+tests/test_ring_buffer.py::test_basic_roundtrip_and_wraparound PASSED
+tests/test_ring_buffer.py::test_read_timeout_and_close_unblocks PASSED
+tests/test_ring_buffer.py::test_overflow_drops_oldest_counts_and_flags_gap PASSED
+tests/test_ring_buffer.py::test_single_write_larger_than_ring PASSED
+tests/test_ring_buffer.py::test_threaded_producer_consumer_no_loss_no_reorder PASSED
+tests/test_segmenter.py::test_short_speech_one_utterance_with_preroll_and_postroll PASSED
+tests/test_segmenter.py::test_full_sentence_with_natural_pauses_stays_one_utterance PASSED
+tests/test_segmenter.py::test_min_speech_burst_is_dropped PASSED
+tests/test_segmenter.py::test_long_speech_is_split_at_internal_pause_and_loses_nothing PASSED
+tests/test_segmenter.py::test_quiet_speech_detected_and_gain_capped[0.3] PASSED
+tests/test_segmenter.py::test_quiet_speech_detected_and_gain_capped[0.05] PASSED
+tests/test_segmenter.py::test_quiet_speech_detected_and_gain_capped[0.02] PASSED
+tests/test_segmenter.py::test_quiet_speech_detected_and_gain_capped[0.01] PASSED
+tests/test_segmenter.py::test_quiet_speech_detected_and_gain_capped[0.005] PASSED
+tests/test_segmenter.py::test_loud_speech_not_amplified_and_never_clips PASSED
+tests/test_segmenter.py::test_capped_gain_matches_clip_levels PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[white_rms30] PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[white_rms300] PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[white_rms1500] PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[hum] PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[tone] PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[clicks] PASSED
+tests/test_segmenter.py::test_speech_in_white_noise_is_detected[20] PASSED
+tests/test_segmenter.py::test_speech_in_white_noise_is_detected[10] PASSED
+tests/test_segmenter.py::test_speech_in_white_noise_is_detected[5] PASSED
+tests/test_segmenter.py::test_pause_shorter_than_soft_endpoint_is_invisible PASSED
+tests/test_segmenter.py::test_speech_resuming_after_soft_endpoint_cancels_and_merges PASSED
+tests/test_segmenter.py::test_pause_longer_than_hard_endpoint_makes_two_utterances PASSED
+tests/test_segmenter.py::test_speculation_can_be_disabled PASSED
+tests/test_segmenter.py::test_chunk_size_independence PASSED
+tests/test_segmenter.py::test_post_wake_holdoff_discards_wake_phrase_tail PASSED
+tests/test_segmenter.py::test_holdoff_does_not_leak_into_preroll_and_speech_after_it_is_kept PASSED
+tests/test_segmenter.py::test_gap_mid_utterance_finalizes_and_recovers PASSED
+tests/test_segmenter.py::test_segmenter_ignores_audio_until_activated PASSED
+tests/test_segmenter.py::test_default_config_matches_requested_parameters PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad0] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad1] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad2] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad3] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad4] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad5] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad6] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad7] PASSED
+tests/test_segmenter.py::test_config_overrides_are_applied PASSED
+tests/test_wake_listener_compat.py::test_wake_and_untouched_functions_are_ast_identical_to_original PASSED
+tests/test_wake_listener_compat.py::test_edited_functions_differ_only_by_the_documented_gain_lines PASSED
+tests/test_wake_listener_compat.py::test_process_clip_body_is_the_original_active_branch_moved_verbatim PASSED
+tests/test_wake_listener_compat.py::test_protocol_strings_unchanged PASSED
+tests/test_wake_listener_compat.py::test_legacy_gain_conditioning_reproduces_original_expressions PASSED
+tests/test_wake_listener_compat.py::test_capped_mode_adds_no_second_gain_stage PASSED
+tests/test_wake_listener_compat.py::test_process_clip_protocol_for_single_language_route PASSED
+tests/test_wake_listener_compat.py::test_process_clip_protocol_for_mixed_route_and_errors PASSED
+tests/test_wake_listener_compat.py::test_wake_path_feeds_vosk_exactly_as_before_then_hands_over PASSED
+tests/test_wake_listener_compat.py::test_non_wake_phrase_keeps_listening_for_wake PASSED
+tests/test_wake_listener_compat.py::test_end_to_end_wake_holdoff_and_exact_protocol PASSED
+
+============================= slowest 5 durations ==============================
+3.11s call     tests/test_pipeline.py::test_no_audio_loss_while_recognition_is_busy
+1.05s call     tests/test_segmenter.py::test_chunk_size_independence
+0.93s call     tests/test_segmenter.py::test_long_speech_is_split_at_internal_pause_and_loses_nothing
+0.93s call     tests/test_pipeline.py::test_consumer_stall_overflow_then_recovery
+0.51s call     tests/test_pipeline.py::test_engine_with_resume_prints_exactly_one_result_per_utterance
+============================= 73 passed in 15.89s ==============================
+----------------------------------------------------------------------------------------------------
+
+=============================== 4. BENCHMARK (same clean venv, sandbox single core) ===============================
+python tools/bench.py --seconds 60
+audio 60.0 s processed in 0.75 s  ->  12.5 ms CPU per second of audio (1.25% of one core)
+per 32 ms frame: avg 0.393 ms, worst 2.815 ms
+utterances finalized 4, speculations 14, cancels 10
+
+=============================== 5. NOT RUN / NOT VERIFIED ===============================
+- real microphone / WASAPI capture; live '--diagnose' mode (needs a mic). '--diagnose --wav' was run earlier.
+- Python 3.14 and Windows (pins have cp314 win_amd64 wheels on PyPI, but I did not install/run them there)
+- Vosk wake model, faster-whisper, IndicConformer models, wake_listener.main() end to end
+- onnxruntime + sherpa-onnx coexisting in one Windows process (use tools/check_env.py)
+- tools/run_clean_tests.py on Windows (written to be cross-platform; only run on Linux)
+
+=============================== 6. WHAT THIS ZIP CONTAINS vs. THE RUN ABOVE ===============================
+The ZIP differs from the extraction that was tested ONLY by this TEST_RESULTS.txt file (it held a placeholder during
+the run). A second clean-room run on the final ZIP follows in the delivery notes; see SHA256SUMS.txt for asset hashes.
+
+=============================== 7. SECOND CLEAN-ROOM RUN ON THE FINAL CANDIDATE ===============================
+Same procedure as section 3 on a fresh extraction (/tmp/cleanC) with ALL my folders hidden, including the folder the ZIP was built from.
+Fresh venv, pinned packages installed from PyPI, preflight OK, exit code 0. Key lines from that run's log:
+Successfully installed cffi-2.1.1 flatbuffers-25.12.19 iniconfig-2.3.1 numpy-2.5.4 onnxruntime-1.31.0 packaging-26.3 pluggy-1.7.0 protobuf-7.36.2 pycparser-3.12 pygments-2.21.0 pytest-9.2.0 scipy-1.18.1 sounddevice-0.5.6 soundfile-0.14.0 typing-extensions-4.16.0
+PREFLIGHT: OK
+============================= 73 passed in 16.06s ==============================
+Development paths in that log: 0
+Full per-test PASSED list of run #2 (73 lines):
+tests/test_capture_and_privacy.py::test_capture_uses_original_stream_parameters_and_callback_only_copies PASSED
+PASSED
+tests/test_capture_and_privacy.py::test_capture_modules_import_no_inference_and_no_network PASSED
+tests/test_capture_and_privacy.py::test_no_module_uses_network_libraries PASSED
+tests/test_capture_and_privacy.py::test_no_module_writes_audio_or_files PASSED
+tests/test_capture_and_privacy.py::test_no_credentials_or_hosts_in_new_sources PASSED
+tests/test_pipeline.py::test_gate_passthrough_and_capture_and_lifecycle_lines PASSED
+tests/test_pipeline.py::test_gate_capture_is_per_thread PASSED
+tests/test_pipeline.py::test_cancelled_speculative_job_prints_nothing_committed_prints_once_in_order PASSED
+tests/test_pipeline.py::test_commit_before_decode_finishes_releases_on_completion PASSED
+PASSED
+tests/test_pipeline.py::test_engine_with_resume_prints_exactly_one_result_per_utterance PASSED
+tests/test_pipeline.py::test_no_audio_loss_while_recognition_is_busy PASSED
+tests/test_pipeline.py::test_consumer_stall_overflow_then_recovery PASSED
+tests/test_resampler.py::test_chunked_equals_one_shot_for_awkward_chunk_sizes PASSED
+tests/test_resampler.py::test_output_length_and_continuity_no_block_edge_clicks PASSED
+tests/test_resampler.py::test_frequency_response_passband_and_alias_rejection PASSED
+tests/test_resampler.py::test_matches_scipy_resample_poly_on_speech PASSED
+tests/test_ring_buffer.py::test_basic_roundtrip_and_wraparound PASSED
+tests/test_ring_buffer.py::test_read_timeout_and_close_unblocks PASSED
+tests/test_ring_buffer.py::test_overflow_drops_oldest_counts_and_flags_gap PASSED
+tests/test_ring_buffer.py::test_single_write_larger_than_ring PASSED
+tests/test_ring_buffer.py::test_threaded_producer_consumer_no_loss_no_reorder PASSED
+tests/test_segmenter.py::test_short_speech_one_utterance_with_preroll_and_postroll PASSED
+tests/test_segmenter.py::test_full_sentence_with_natural_pauses_stays_one_utterance PASSED
+tests/test_segmenter.py::test_min_speech_burst_is_dropped PASSED
+tests/test_segmenter.py::test_long_speech_is_split_at_internal_pause_and_loses_nothing PASSED
+tests/test_segmenter.py::test_quiet_speech_detected_and_gain_capped[0.3] PASSED
+tests/test_segmenter.py::test_quiet_speech_detected_and_gain_capped[0.05] PASSED
+tests/test_segmenter.py::test_quiet_speech_detected_and_gain_capped[0.02] PASSED
+tests/test_segmenter.py::test_quiet_speech_detected_and_gain_capped[0.01] PASSED
+tests/test_segmenter.py::test_quiet_speech_detected_and_gain_capped[0.005] PASSED
+tests/test_segmenter.py::test_loud_speech_not_amplified_and_never_clips PASSED
+tests/test_segmenter.py::test_capped_gain_matches_clip_levels PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[white_rms30] PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[white_rms300] PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[white_rms1500] PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[hum] PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[tone] PASSED
+tests/test_segmenter.py::test_background_noise_alone_produces_no_utterance[clicks] PASSED
+tests/test_segmenter.py::test_speech_in_white_noise_is_detected[20] PASSED
+tests/test_segmenter.py::test_speech_in_white_noise_is_detected[10] PASSED
+tests/test_segmenter.py::test_speech_in_white_noise_is_detected[5] PASSED
+tests/test_segmenter.py::test_pause_shorter_than_soft_endpoint_is_invisible PASSED
+tests/test_segmenter.py::test_speech_resuming_after_soft_endpoint_cancels_and_merges PASSED
+tests/test_segmenter.py::test_pause_longer_than_hard_endpoint_makes_two_utterances PASSED
+tests/test_segmenter.py::test_speculation_can_be_disabled PASSED
+tests/test_segmenter.py::test_chunk_size_independence PASSED
+tests/test_segmenter.py::test_post_wake_holdoff_discards_wake_phrase_tail PASSED
+tests/test_segmenter.py::test_holdoff_does_not_leak_into_preroll_and_speech_after_it_is_kept PASSED
+tests/test_segmenter.py::test_gap_mid_utterance_finalizes_and_recovers PASSED
+tests/test_segmenter.py::test_segmenter_ignores_audio_until_activated PASSED
+tests/test_segmenter.py::test_default_config_matches_requested_parameters PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad0] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad1] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad2] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad3] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad4] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad5] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad6] PASSED
+tests/test_segmenter.py::test_invalid_config_is_rejected[bad7] PASSED
+tests/test_segmenter.py::test_config_overrides_are_applied PASSED
+tests/test_wake_listener_compat.py::test_wake_and_untouched_functions_are_ast_identical_to_original PASSED
+tests/test_wake_listener_compat.py::test_edited_functions_differ_only_by_the_documented_gain_lines PASSED
+tests/test_wake_listener_compat.py::test_process_clip_body_is_the_original_active_branch_moved_verbatim PASSED
+tests/test_wake_listener_compat.py::test_protocol_strings_unchanged PASSED
+tests/test_wake_listener_compat.py::test_legacy_gain_conditioning_reproduces_original_expressions PASSED
+tests/test_wake_listener_compat.py::test_capped_mode_adds_no_second_gain_stage PASSED
+tests/test_wake_listener_compat.py::test_process_clip_protocol_for_single_language_route PASSED
+tests/test_wake_listener_compat.py::test_process_clip_protocol_for_mixed_route_and_errors PASSED
+tests/test_wake_listener_compat.py::test_wake_path_feeds_vosk_exactly_as_before_then_hands_over PASSED
+tests/test_wake_listener_compat.py::test_non_wake_phrase_keeps_listening_for_wake PASSED
+tests/test_wake_listener_compat.py::test_end_to_end_wake_holdoff_and_exact_protocol PASSED

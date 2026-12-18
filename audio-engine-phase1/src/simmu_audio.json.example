@@ -1,0 +1,36 @@
+{
+  "capture": {
+    "device": 12,
+    "sample_rate": 48000,
+    "channels": 2,
+    "block_frames": 4800,
+    "ring_seconds": 30.0,
+    "read_timeout_s": 0.5
+  },
+  "vad": {
+    "model_path": "",
+    "start_threshold": 0.5,
+    "stop_threshold": 0.35,
+    "onnx_threads": 1,
+    "input_gain": true,
+    "input_gain_target_peak": 0.25,
+    "input_gain_decay_s": 3.0
+  },
+  "segmenter": {
+    "preroll_ms": 300,
+    "min_speech_ms": 300,
+    "soft_endpoint_ms": 600,
+    "hard_endpoint_ms": 1300,
+    "post_roll_ms": 200,
+    "max_utterance_ms": 20000,
+    "min_split_gap_ms": 160,
+    "speculative_decode": true,
+    "post_wake_holdoff_ms": 600
+  },
+  "gain": {
+    "mode": "capped",
+    "max_gain": 4.0,
+    "target_rms": 3000.0,
+    "peak_ceiling": 0.98
+  }
+}
