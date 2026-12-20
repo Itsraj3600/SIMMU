@@ -1,0 +1,59 @@
+name: Build Windows Desktop Installer
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Desktop release tag (e.g. desktop-v1.0.0)"
+        required: false
+        default: "desktop-v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-desktop:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout desktop-app
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Tauri Windows installers
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run tauri build
+
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ github.event.inputs.release_tag }}"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Simmu Desktop ${{ steps.meta.outputs.tag }}
+          body: Automated Windows Desktop release build for **Simmu Desktop ${{ steps.meta.outputs.tag }}**.
+          files: |
+            desktop/src-tauri/target/release/bundle/nsis/Simmu_*_x64-setup.exe
+            desktop/src-tauri/target/release/bundle/msi/*.msi
