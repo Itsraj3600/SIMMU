@@ -52,17 +52,7 @@ ROUTING & AUTONOMY RULE FOR ANTIGRAVITY ORCHESTRATION:
 - Route to KIRATSPC Antigravity for: Simmu Android app UI/features/APK builds, Simmu-PC desktop client, iOS app builds, Windows files/processes on KiratsPC, or cross-stack features needing an Android APK update.
 """.strip()
 
-AGY_TASK_PATTERN = re.compile(
-    r"\b("
-    r"antigravity|tell\s+antigravity|ask\s+antigravity|dispatch\s+to\s+antigravity|send\s+to\s+antigravity|"
-    r"add\s+(?:a\s+|an\s+)?(?:new\s+)?feature|update\s+simmu|build\s+(?:a|an)\s+(?:new\s+)?(?:simmu\s+)?(?:apk|update|feature|fix)|"
-    r"post\s+(?:an?\s+)?update|push\s+(?:an?\s+)?update|fix\s+this\s+(?:bug|error|issue|popup)|"
-    r"debug\s+(?:code|repo|build|gradle|apk)|refactor\s+(?:code|repo)|"
-    r"fix\s+(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|portainer|homelab|cloudflare|tailscale|simmu\s+app|simmu\s+android|simmu\s+pc)|"
-    r"troubleshoot\s+(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|homelab|simmu)"
-    r")\b",
-    re.IGNORECASE,
-)
+AGY_TASK_PATTERN = re.compile(r"\bantigravity\b", re.IGNORECASE)
 
 KIRATSPC_HINT_PATTERN = re.compile(
     r"\b(android|apk|s24|galaxy|simmu\s+app|ui|button|screen|settings|vault|wake\s*word|simmu[\s-]pc|kirats?\s*pc|my\s+pc|windows|ios|iphone|build\s+(?:a|an)\s+update|popup|thumbnail|screenshot|paste|swipe)\b",

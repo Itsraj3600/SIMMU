@@ -65,9 +65,16 @@ def _read_windows_token(conn: sqlite3.Connection | None = None) -> str:
     return _get_secret(conn, "windows_maintenance_token", "WINDOWS_MAINTENANCE_TOKEN", "")
 
 
+def _normalize_bridge_url(raw_url: str) -> str:
+    url = (raw_url or WINDOWS_BRIDGE_URL).strip().rstrip("/")
+    if not url.endswith("/v1/call"):
+        url = f"{url}/v1/call"
+    return url
+
+
 def kiratspc_call(tool: str, args: dict[str, Any] | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
     """Call the live Simmu Desktop Rust daemon on KiratsPC directly (< 1s)."""
-    url = os.environ.get("SIMMU_WINDOWS_BRIDGE_URL", WINDOWS_BRIDGE_URL).strip()
+    url = _normalize_bridge_url(os.environ.get("SIMMU_WINDOWS_BRIDGE_URL", WINDOWS_BRIDGE_URL))
     token = _read_windows_token(conn)
     headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "SIMMU-MCP/1.3"}
     if token:
@@ -103,10 +110,17 @@ def plan_and_execute_kiratspc_nl(message: str, conn: sqlite3.Connection | None =
         res = kiratspc_call("system_stats", {}, conn=conn)
         return {"handled": True, "guarded": False, "tool": "system_stats", "result": res}
 
-    # 2. Open URL or launch app
-    m_open = re.search(r"\b(?:open|launch|start)\s+(.+?)(?:\s+(?:on|in)\s+(?:kirats?\s*pc|my\s+pc|windows\s+pc|desktop\s+pc|the\s+pc|pc|windows)\b|$)", low)
+    # 2. Open URL or launch app ("on" / "in" is optional before target machine name)
+    m_open = re.search(
+        r"\b(?:open|launch|start)\s+(.+?)(?:\s+(?:(?:on|in)\s+)?(?:kirats?\s*pc|my\s+pc|windows\s+pc|desktop\s+pc|the\s+pc|pc|windows)\b|$)",
+        low,
+    )
     if m_open:
-        target = m_open.group(1).strip()
+        target = re.sub(
+            r"\s+(?:(?:on|in)\s+)?(?:kirats?\s*pc|my\s+pc|windows\s+pc|desktop\s+pc|the\s+pc|pc|windows)\b.*$",
+            "",
+            m_open.group(1),
+        ).strip()
         if target.startswith(("http://", "https://")):
             res = kiratspc_call("open_url", {"url": target}, conn=conn)
             return {"handled": True, "guarded": False, "tool": "open_url", "result": res}

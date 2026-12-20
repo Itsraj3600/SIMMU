@@ -83,6 +83,48 @@ async def integrations_list() -> dict[str, Any]:
     except Exception as exc:
         return {"ok": False, "error": _safe_error(exc)}
 
+@mcp.tool()
+async def kiratspc_call(tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Execute a native Simmu Desktop daemon tool on KiratsPC directly via Tailscale."""
+    raw_url = os.getenv("SIMMU_WINDOWS_BRIDGE_URL", "http://100.98.67.23:18877/v1/call").strip().rstrip("/")
+    url = raw_url if raw_url.endswith("/v1/call") else f"{raw_url}/v1/call"
+    try:
+        token = read_secret("windows_maintenance_token", required=False)
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(url, json={"tool": tool, "args": args or {}}, headers=headers)
+        resp.raise_for_status()
+        return {"ok": True, "tool": tool, "data": resp.json()}
+    except Exception as exc:
+        return {"ok": False, "tool": tool, "error": _safe_error(exc)}
+
+
+@mcp.tool()
+async def homelab_status() -> dict[str, Any]:
+    """Return kirxt-homelab health and SIMMU API status."""
+    return await simmu_status()
+
+
+@mcp.tool()
+async def homelab_docker(action: str = "docker_ps", container: str = "") -> dict[str, Any]:
+    """Inspect Docker containers on kirxt-homelab (restarts are guarded)."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+    import tools_infra
+    return tools_infra.homelab_pc_execute(None, action, {"container": container})
+
+
+@mcp.tool()
+async def chromecast_control(action: str, key: str = "", package: str = "", url: str = "") -> dict[str, Any]:
+    """Control Chromecast / Android TV over ADB-over-LAN."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+    import tools_infra
+    return tools_infra.chromecast_tv_execute(None, action, {"key": key, "package": package, "url": url})
+
+
 async def healthz(request: Any) -> PlainTextResponse:
     return PlainTextResponse("ok")
 
