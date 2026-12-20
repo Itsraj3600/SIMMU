@@ -54,16 +54,12 @@ ROUTING & AUTONOMY RULE FOR ANTIGRAVITY ORCHESTRATION:
 
 AGY_TASK_PATTERN = re.compile(
     r"\b("
-    r"tell\s+antigravity|ask\s+antigravity|dispatch\s+to\s+antigravity|send\s+to\s+antigravity|"
+    r"antigravity|tell\s+antigravity|ask\s+antigravity|dispatch\s+to\s+antigravity|send\s+to\s+antigravity|"
     r"add\s+(?:a\s+|an\s+)?(?:new\s+)?feature|update\s+simmu|build\s+(?:a|an)\s+(?:new\s+)?(?:simmu\s+)?(?:apk|update|feature|fix)|"
     r"post\s+(?:an?\s+)?update|push\s+(?:an?\s+)?update|fix\s+this\s+(?:bug|error|issue|popup)|"
-    r"not\s+getting\s+closed|should\s+be\s+able\s+to|should\s+also\s+show|"
+    r"debug\s+(?:code|repo|build|gradle|apk)|refactor\s+(?:code|repo)|"
     r"fix\s+(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|portainer|homelab|cloudflare|tailscale|simmu\s+app|simmu\s+android|simmu\s+pc)|"
-    r"troubleshoot\s+(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|homelab|simmu)|"
-    r"(?:check|list|get|show|count|inspect|find|read|see|puch|puchna|puchh|dss|dass|dekh|dekhna|bata|batao)\s+.{0,55}\b(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|portainer|homelab|docker|containers?|kirats?\s*pc|my\s+pc|my\s+server|movies?|storage|disk\s+space)\b|"
-    r"\b(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|portainer|homelab|docker|containers?|kirats?\s*pc)\b.{0,55}\b(?:check|list|status|movies?|storage|space|size|puch|puchna|puchh|dss|dass|dekh|dekhna|bata|batao|kinniya|kinne|kitni|kitne|pull|fetch|kidda|ki\s+chal)\b|"
-    r"how\s+many\s+.{0,45}\b(?:plex|immich|nextcloud|paperless|homelab|docker|containers?|kirats?\s*pc)\b|"
-    r"(?:restart|stop|start|reboot|shutdown|delete|remove|prune|upgrade|install)\s+.{0,35}\b(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|container|homelab|kirats?\s*pc|server|service)\b"
+    r"troubleshoot\s+(?:plex|immich|nextcloud|paperless|stirling|adguard|movie\s*bot|qbittorrent|homelab|simmu)"
     r")\b",
     re.IGNORECASE,
 )

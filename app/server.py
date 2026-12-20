@@ -30,6 +30,7 @@ from inference_router import dispatch_chat, RouteError, LOCAL_SYSTEM_PROMPT, is_
 import wajo_fo_mcp
 import mcp_registry
 import oauth_manager
+import tools_infra
 import web_research
 import cloud_connectors
 import osint_tools
@@ -3094,6 +3095,61 @@ class Handler(BaseHTTPRequestHandler):
                 "persisted": True,
             })
             return
+        # Direct KiratsPC MCP Executor (< 1s via Simmu Desktop Rust daemon, bypasses Antigravity)
+        _pc_direct = tools_infra.plan_and_execute_kiratspc_nl(message.strip())
+        if _pc_direct and _pc_direct.get("handled"):
+            if _pc_direct.get("guarded"):
+                _pend = sdcp_policy.create_pending_action(
+                    _pc_direct["tool"], _pc_direct.get("args") or {},
+                    f"Guarded KiratsPC action: {_pc_direct.get('summary', _pc_direct['tool'])}",
+                )
+                _ans = f"Kirat, please confirm before I run **{_pc_direct.get('summary', _pc_direct['tool'])}** on KiratsPC."
+                save_message(conversation_id, "user", message.strip(), None, source_device=chat_source_device)
+                save_message(conversation_id, "assistant", _ans, "kiratspc-mcp-guarded", source_device=chat_source_device)
+                self.send_json(200, {
+                    "conversation_id": conversation_id,
+                    "provider": "kiratspc_mcp",
+                    "model": "simmu-desktop-daemon",
+                    "response": _ans,
+                    "pending_confirmation": {
+                        "action_id": _pend["action_id"],
+                        "kind": "guarded_tool",
+                        "title": _pc_direct["tool"],
+                        "summary": _pc_direct.get("summary", ""),
+                        "body": json.dumps(_pc_direct.get("args") or {}),
+                    },
+                    "tools_used": [f"kiratspc:{_pc_direct['tool']}"],
+                    "persisted": True,
+                })
+                return
+            _pc_res = _pc_direct.get("result") or {}
+            _pc_tool = _pc_direct.get("tool", "system_stats")
+            if _pc_res.get("ok"):
+                _d = _pc_res.get("data") or {}
+                if _pc_tool == "system_stats":
+                    _ans = f"KiratsPC live stats: {json.dumps(_d, ensure_ascii=False)}"
+                elif _pc_tool == "open_url":
+                    _ans = f"Done Kirat — opened that URL directly on KiratsPC."
+                elif _pc_tool == "launch_app":
+                    _ans = f"Done Kirat — launched the app on KiratsPC."
+                else:
+                    _ans = f"KiratsPC `{_pc_tool}` completed: {json.dumps(_d, ensure_ascii=False)[:1200]}"
+            else:
+                _ans = f"Couldn't run `{_pc_tool}` on KiratsPC: {_pc_res.get('error', 'unknown error')}"
+            save_message(conversation_id, "user", message.strip(), None, source_device=chat_source_device)
+            save_message(conversation_id, "assistant", _ans, "simmu-desktop-daemon", source_device=chat_source_device)
+            self.send_json(200, {
+                "conversation_id": conversation_id,
+                "provider": "kiratspc_mcp",
+                "model": "simmu-desktop-daemon",
+                "response": _ans,
+                "fallback_used": False,
+                "route": "kiratspc_direct_mcp",
+                "tools_used": [f"kiratspc:{_pc_tool}"],
+                "tool_result": _pc_res,
+                "persisted": True,
+            })
+            return
         # Sub-1s Fast Path for short casual chat (skips all memory scans, tool planning, MCP & progress polling)
         _fp_req_provider = str(body.get("provider") or "").strip().lower()
         _fp_mode = str(body.get("mode") or "").strip().lower()
@@ -3435,8 +3491,8 @@ class Handler(BaseHTTPRequestHandler):
                             conn.close()
                     steps_done = wajo_fo_mcp.finish_progress(request_id)
                     answer = (
-                        f"ਕਿਰਤ, **{target_label}** ਹਾਲੇ ਇਸ ਕੰਮ ਤੇ ਲੱਗਿਆ ਹੋਇਆ (Job `#{job_id[:8]}`) — ਥੋੜ੍ਹਾ ਵੱਡਾ task ਲੱਗਦਾ। "
-                        "ਜਿਵੇਂ ਹੀ result ਆਉਂਦਾ ਮੈਂ ਸਿੱਧਾ ਇੱਥੇ chat ਤੇ alert ਵਿੱਚ ਭੇਜ ਦਿੰਦੀ ਆਂ!"
+                        f"Kirat, **{target_label}** is still working on this task (Job `#{job_id[:8]}`) — "
+                        "I'll send the result straight here in chat as soon as it finishes!"
                     )
                     save_message(conversation_id, "user", message.strip(), None, source_device=chat_source_device)
                     save_message(conversation_id, "assistant", answer, "antigravity-orchestrator", source_device=chat_source_device)

@@ -8,13 +8,152 @@ Modules:
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 from typing import Any
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+WINDOWS_BRIDGE_URL = os.environ.get("SIMMU_WINDOWS_BRIDGE_URL", "http://100.98.67.23:18877/v1/call")
+
+KIRATSPC_AUTONOMOUS_TOOLS = frozenset({
+    "system_stats", "list_processes", "launch_app", "open_url", "screenshot",
+    "list_files", "search_files", "read_file", "clipboard_read", "clipboard_write",
+    "media_control", "active_window",
+})
+KIRATSPC_GUARDED_TOOLS = frozenset({
+    "run_powershell", "kill_process", "write_file", "delete_file", "power_action",
+})
+
+_PC_TARGET_RE = re.compile(r"\b(kirats?\s*pc|my\s+pc|windows\s+pc|desktop\s+pc|on\s+pc|on\s+the\s+pc|on\s+windows)\b", re.IGNORECASE)
+_APP_URL_MAP = {
+    "youtube": "https://youtube.com",
+    "gmail": "https://mail.google.com",
+    "github": "https://github.com",
+    "reddit": "https://reddit.com",
+    "netflix": "https://netflix.com",
+    "chatgpt": "https://chatgpt.com",
+    "google": "https://google.com",
+}
+_APP_NAME_MAP = {
+    "chrome": "chrome",
+    "google chrome": "chrome",
+    "vscode": "code",
+    "vs code": "code",
+    "spotify": "spotify",
+    "discord": "discord",
+    "notepad": "notepad",
+    "calculator": "calc",
+    "terminal": "wt",
+    "explorer": "explorer",
+}
+
+
+def _read_windows_token(conn: sqlite3.Connection | None = None) -> str:
+    for path in ("/run/secrets/windows_maintenance_token", "/opt/homelab/secrets/simmu/windows_maintenance_token"):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                v = fh.read().strip()
+                if v:
+                    return v
+        except OSError:
+            pass
+    return _get_secret(conn, "windows_maintenance_token", "WINDOWS_MAINTENANCE_TOKEN", "")
+
+
+def kiratspc_call(tool: str, args: dict[str, Any] | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    """Call the live Simmu Desktop Rust daemon on KiratsPC directly (< 1s)."""
+    url = os.environ.get("SIMMU_WINDOWS_BRIDGE_URL", WINDOWS_BRIDGE_URL).strip()
+    token = _read_windows_token(conn)
+    headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "SIMMU-MCP/1.3"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    payload = json.dumps({"tool": tool, "args": args or {}}).encode("utf-8")
+    req = Request(url, data=payload, method="POST", headers=headers)
+    try:
+        with urlopen(req, timeout=8) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw) if raw.strip() else {}
+            return {"ok": True, "tool": tool, "data": data}
+    except HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+        return {"ok": False, "tool": tool, "status": exc.code, "error": body[:300]}
+    except URLError as exc:
+        return {"ok": False, "tool": tool, "error": f"KiratsPC daemon unreachable: {exc.reason}"}
+    except Exception as exc:
+        return {"ok": False, "tool": tool, "error": str(exc)}
+
+
+def plan_and_execute_kiratspc_nl(message: str, conn: sqlite3.Connection | None = None) -> dict[str, Any] | None:
+    """Detect everyday KiratsPC commands and execute them directly via Simmu Desktop daemon."""
+    text = (message or "").strip()
+    if not _PC_TARGET_RE.search(text):
+        return None
+    low = text.lower()
+    # Skip explicit Antigravity / coding / APK build requests
+    if re.search(r"\b(antigravity|build\s+apk|gradle|compile|refactor|git\s+push|code\s+review)\b", low):
+        return None
+
+    # 1. System stats (RAM / CPU / GPU / disk / uptime)
+    if re.search(r"\b(ram|memory|cpu|gpu|disk|storage|uptime|stats|usage|performance|health)\b", low):
+        res = kiratspc_call("system_stats", {}, conn=conn)
+        return {"handled": True, "guarded": False, "tool": "system_stats", "result": res}
+
+    # 2. Open URL or launch app
+    m_open = re.search(r"\b(?:open|launch|start)\s+([a-z0-9._:/-]+(?:\s+[a-z0-9._-]+)?)", low)
+    if m_open:
+        target = m_open.group(1).strip()
+        target = re.sub(r"\s+(?:on|in)\s+.*$", "", target).strip()
+        if target.startswith(("http://", "https://")):
+            res = kiratspc_call("open_url", {"url": target}, conn=conn)
+            return {"handled": True, "guarded": False, "tool": "open_url", "result": res}
+        if target in _APP_URL_MAP:
+            res = kiratspc_call("open_url", {"url": _APP_URL_MAP[target]}, conn=conn)
+            return {"handled": True, "guarded": False, "tool": "open_url", "result": res}
+        app_bin = _APP_NAME_MAP.get(target, target)
+        res = kiratspc_call("launch_app", {"app": app_bin, "name": app_bin}, conn=conn)
+        return {"handled": True, "guarded": False, "tool": "launch_app", "result": res}
+
+    # 3. Screenshot
+    if re.search(r"\b(screenshot|screen\s*shot|capture\s+screen)\b", low):
+        res = kiratspc_call("screenshot", {}, conn=conn)
+        return {"handled": True, "guarded": False, "tool": "screenshot", "result": res}
+
+    # 4. List processes
+    if re.search(r"\b(processes|running\s+apps|task\s+manager)\b", low):
+        res = kiratspc_call("list_processes", {}, conn=conn)
+        return {"handled": True, "guarded": False, "tool": "list_processes", "result": res}
+
+    # 5. Media / volume control
+    if re.search(r"\b(pause|play|mute|unmute|volume\s+up|volume\s+down|next\s+track|prev\s+track)\b", low):
+        action = "play_pause"
+        if "volume up" in low:
+            action = "volume_up"
+        elif "volume down" in low:
+            action = "volume_down"
+        elif "mute" in low:
+            action = "mute"
+        res = kiratspc_call("media_control", {"action": action}, conn=conn)
+        return {"handled": True, "guarded": False, "tool": "media_control", "result": res}
+
+    # 6. Active window / clipboard
+    if re.search(r"\b(active\s+window|what(?:'s|\s+is)\s+open)\b", low):
+        res = kiratspc_call("active_window", {}, conn=conn)
+        return {"handled": True, "guarded": False, "tool": "active_window", "result": res}
+    if re.search(r"\bclipboard\b", low):
+        res = kiratspc_call("clipboard_read", {}, conn=conn)
+        return {"handled": True, "guarded": False, "tool": "clipboard_read", "result": res}
+
+    # 7. Guarded power / kill actions
+    if re.search(r"\b(shutdown|shut\s+down|restart|reboot|sleep)\b", low):
+        act = "restart" if ("restart" in low or "reboot" in low) else ("sleep" if "sleep" in low else "shutdown")
+        return {"handled": True, "guarded": True, "tool": "power_action", "args": {"action": act}, "summary": f"KiratsPC power_action ({act})"}
+
+    return None
 
 
 def _get_secret(conn: sqlite3.Connection, key_name: str, env_var: str = "", default: str = "") -> str:
