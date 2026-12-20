@@ -1548,6 +1548,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
         self.send_json(404, {"error": "not_found"})
 
+    def read_json(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_BODY:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8", errors="replace"))
+        except Exception:
+            return {}
+
     def do_GET(self):
         parsed = urlsplit(self.path)
         path = parsed.path
