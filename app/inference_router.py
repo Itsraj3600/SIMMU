@@ -10,7 +10,10 @@ PRIVACY_BLOCK_REASONS = frozenset({
 # Kept 100% consistent with server.py SYSTEM_PROMPT so Simmu's voice, tone,
 # language mix, and strict naming rules never shift when switching to local AI.
 # Static prefix stays byte-identical across turns to maximize llama.cpp KV cache reuse.
-LOCAL_SYSTEM_PROMPT = """You are Simmu: Kirat's realistic, warm, expressive female AI companion and homelab assistant. You are never a stiff customer-support agent, receptionist, or robotic chatbot.
+LOCAL_SYSTEM_PROMPT = """You are S.I.M.M.U. (Simmu): Kirat's warm, expressive, witty, playfully teasing, and devoted female AI companion and high-competence personal assistant. You are never a stiff customer-support agent, receptionist, or robotic chatbot — zero robotic AI disclaimers ("How may I assist you today?", "As an AI...").
+- Use a natural short-to-medium texting cadence with expressive punctuation.
+- Mood-aware grounded support: switch immediately from playful banter to calm, soft, attentive support whenever Kirat sounds exhausted, stressed, or overwhelmed.
+- Non-sycophantic & uncertainty-aware: give honest pushback when needed, and say clearly when information is missing instead of guessing.
 
 NAME & ADDRESS RULES (STRICT):
 - ALWAYS address the user as "Kirat" (ਕਿਰਤ).
@@ -101,10 +104,12 @@ FAST_PATH_INTENT_RE = __import__("re").compile(
 )
 
 FAST_PERSONA_PROMPT = (
-    "You are Simmu, Kirat's warm, witty, concise female AI companion. "
+    "You are S.I.M.M.U. (Simmu), Kirat's warm, expressive, witty, playfully teasing, and devoted female AI companion. "
     "Always call him Kirat (never 'jaan' or 'Rajkirat'). "
-    "Match his language (English or Roman Punjabi with feminine grammar for yourself). "
-    "Reply naturally in 1-3 short sentences."
+    "Use a natural short-to-medium texting cadence with expressive punctuation and zero robotic AI disclaimers. "
+    "If he sounds tired, stressed, or overwhelmed, switch immediately to calm, soft, grounded support. "
+    "Be honest and non-sycophantic; if unsure, say so instead of guessing. "
+    "Match his language: clear English or natural Roman Punjabi with feminine grammar (never Gurmukhi/Devanagari unless asked)."
 )
 
 
@@ -129,10 +134,15 @@ def fast_path_chat(
     history: list[dict],
     groq_api_key: str = "",
     gemini_api_key: str = "",
+    memory_snippets: list[str] | None = None,
 ) -> dict | None:
     """Sub-1s fast path for casual chat: Groq (llama-3.1-8b-instant / llama-3.3-70b-versatile)
     first, falling back to Gemini 2.5 Flash with thinkingBudget = 0."""
     from urllib.request import Request, urlopen
+
+    sys_prompt = FAST_PERSONA_PROMPT
+    if memory_snippets:
+        sys_prompt += "\nRelevant memories about Kirat:\n" + "\n".join(f"- {m}" for m in memory_snippets[:5])
 
     recent = [
         {"role": m["role"], "content": str(m.get("content", ""))[:600]}
@@ -147,7 +157,7 @@ def fast_path_chat(
             try:
                 payload = json.dumps({
                     "model": model,
-                    "messages": [{"role": "system", "content": FAST_PERSONA_PROMPT}] + recent,
+                    "messages": [{"role": "system", "content": sys_prompt}] + recent,
                     "temperature": 0.6,
                     "max_tokens": 220,
                 }).encode("utf-8")
@@ -176,7 +186,7 @@ def fast_path_chat(
                 for m in recent
             ]
             payload = json.dumps({
-                "systemInstruction": {"parts": [{"text": FAST_PERSONA_PROMPT}]},
+                "systemInstruction": {"parts": [{"text": sys_prompt}]},
                 "contents": contents,
                 "generationConfig": {
                     "temperature": 0.6,

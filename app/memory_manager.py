@@ -167,6 +167,70 @@ def delete_memory_by_id(conn, memory_id: int) -> bool:
     return cur.rowcount > 0
 
 
+def update_memory_by_id(conn, memory_id: int, content: str):
+    if not isinstance(content, str):
+        raise ValueError("memory_content_must_be_text")
+    cleaned = " ".join(content.split()).strip()
+    if len(cleaned) < 3 or len(cleaned) > 500:
+        raise ValueError("memory_must_be_3_to_500_characters")
+    if SENSITIVE.search(cleaned):
+        raise ValueError("sensitive_memory_not_saved")
+    now = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute(
+        "UPDATE memory_facts SET content = ?, updated_at = ? WHERE id = ?",
+        (cleaned, now, int(memory_id)),
+    )
+    conn.commit()
+    if cur.rowcount == 0:
+        return None
+    row = conn.execute(
+        "SELECT id,content,created_at,updated_at FROM memory_facts WHERE id = ?",
+        (int(memory_id),),
+    ).fetchone()
+    return _row(row) if row else None
+
+
+def sync_memories(conn, incoming_facts: list[dict] | None = None) -> dict:
+    """Merge incoming cross-device facts (Galaxy S24 / Simmu Desktop) into authoritative SQLite FTS5 store."""
+    initialize(conn)
+    applied = 0
+    deleted = 0
+    for item in (incoming_facts or []):
+        if not isinstance(item, dict):
+            continue
+        if item.get("deleted"):
+            mid = item.get("id")
+            if mid is not None:
+                if delete_memory_by_id(conn, int(mid)):
+                    deleted += 1
+            elif item.get("content"):
+                cur = conn.execute("DELETE FROM memory_facts WHERE lower(content) = lower(?)", (str(item["content"]).strip(),))
+                conn.commit()
+                deleted += cur.rowcount
+            continue
+        content = str(item.get("content") or "").strip()
+        if len(content) < 3 or len(content) > 500 or SENSITIVE.search(content):
+            continue
+        now = str(item.get("updated_at") or datetime.now(timezone.utc).isoformat())
+        source = str(item.get("category") or item.get("source") or "cross_device_sync")[:64]
+        conn.execute(
+            """INSERT INTO memory_facts(content, created_at, updated_at, source)
+               VALUES(?, ?, ?, ?)
+               ON CONFLICT(content) DO UPDATE SET updated_at = excluded.updated_at""",
+            (content, now, now, source),
+        )
+        applied += 1
+    conn.commit()
+    rows = conn.execute(
+        "SELECT id, content, created_at, updated_at, source FROM memory_facts ORDER BY updated_at DESC LIMIT 200"
+    ).fetchall()
+    merged = [
+        {"id": r[0], "content": r[1], "created_at": r[2], "updated_at": r[3], "category": r[4]}
+        for r in rows
+    ]
+    return {"ok": True, "applied": applied, "deleted": deleted, "count": len(merged), "facts": merged}
+
+
 def forget_memory(conn, exact_phrase: str):
     phrase = " ".join((exact_phrase or "").split()).strip()
     if len(phrase) < 3:

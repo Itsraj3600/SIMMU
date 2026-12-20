@@ -15,6 +15,7 @@ import memory_manager
 import sdcp_policy
 import inference_router
 import oauth_manager
+import proactive_engine
 
 
 class TestMcpRegistryAndPolicy(unittest.TestCase):
@@ -112,6 +113,23 @@ class TestMcpRegistryAndPolicy(unittest.TestCase):
         accounts = oauth_manager.list_accounts(self.conn)
         self.assertEqual(len(accounts), 4)
         self.assertTrue(oauth_manager.delete_account(self.conn, accounts[0]["account_id"]))
+
+    def test_cross_device_memory_sync_and_patch(self) -> None:
+        synced = memory_manager.sync_memories(self.conn, [
+            {"content": "Kirat loves late-night chai during homelab debugging", "category": "preference"},
+            {"content": "Inside joke: Plex is always innocent", "category": "inside_joke"},
+        ])
+        self.assertTrue(synced["ok"])
+        self.assertEqual(synced["applied"], 2)
+        first_id = synced["facts"][0]["id"]
+        patched = memory_manager.update_memory_by_id(self.conn, first_id, "Kirat loves ginger chai during homelab debugging")
+        self.assertIn("ginger chai", patched["content"])
+
+    def test_proactive_quiet_hours_and_settings(self) -> None:
+        proactive_engine.initialize(self.conn)
+        s = proactive_engine.update_settings(self.conn, {"enabled": True, "quiet_start_hour": 23, "quiet_end_hour": 7})
+        self.assertTrue(proactive_engine.is_quiet_hours(s, hour=2))
+        self.assertFalse(proactive_engine.is_quiet_hours(s, hour=14))
 
 
 if __name__ == "__main__":

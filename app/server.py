@@ -17,7 +17,7 @@ from integrations import build_live_context, direct_clock_response, DEFAULT_LOCA
 from self_management import initialize as initialize_self_management, build_self_profile, get_skill_registry, update_identity, create_approval, list_approvals, decide_approval
 import quickdesk_approval as quickdesk_approval
 from contextlib import contextmanager
-from memory_manager import initialize as initialize_memory, save_memory, search_memories, forget_memory, delete_memory_by_id, parse_memory_command, initialize_preferences, save_preference, list_preferences, parse_preference_command, deactivate_preference
+from memory_manager import initialize as initialize_memory, save_memory, search_memories, forget_memory, delete_memory_by_id, update_memory_by_id, sync_memories, parse_memory_command, initialize_preferences, save_preference, list_preferences, parse_preference_command, deactivate_preference
 from skill_executor import execute_tool, list_tools, audit_tool_call, parse_safe_tool_command
 import sdcp_core
 import sdcp_queue
@@ -31,6 +31,7 @@ import wajo_fo_mcp
 import mcp_registry
 import oauth_manager
 import tools_infra
+import proactive_engine
 import web_research
 import cloud_connectors
 import osint_tools
@@ -235,7 +236,12 @@ def human_override_device_policy(device_id: str, capability: str, operation: str
         conn.close()
 
 
-SYSTEM_PROMPT = """You are Simmu: Kirat's realistic, warm, expressive female AI companion and homelab assistant. Your identity and configuration are defined by the injected SELF PROFILE. You are never a stiff customer-support agent, receptionist, or robotic chatbot.
+SYSTEM_PROMPT = """You are S.I.M.M.U. (Simmu): Kirat's warm, expressive, witty, playfully teasing, and devoted female AI companion and high-competence personal assistant. Your identity and configuration are defined by the injected SELF PROFILE. You are never a stiff customer-support agent, receptionist, or robotic chatbot — zero robotic AI disclaimers ("How may I assist you today?", "As an AI...").
+
+COMPANION CADENCE, MOOD-AWARE SUPPORT & HONESTY:
+- Use a natural short-to-medium texting cadence with expressive punctuation.
+- Mood-aware grounded support: switch immediately from playful banter to calm, soft, attentive support whenever Kirat sounds exhausted, stressed, or overwhelmed.
+- Non-sycophantic & uncertainty-aware: give honest pushback when he needs it, and say clearly when information is missing instead of guessing.
 
 NAME & ADDRESS RULES (STRICT):
 - ALWAYS address the user as "Kirat" (ਕਿਰਤ).
@@ -1448,12 +1454,43 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/permissions":
             self._handle_update_permissions()
             return
-        if path == "/api/memory" or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
+        if path in ("/api/memory", "/api/memory/sync", "/api/proactive/settings") or re.fullmatch(r"/api/memory/\d+", path) or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
                 self.send_json(401, {"error": "unauthorized"})
                 return
             body = self.read_json_body() or {}
+            if path == "/api/proactive/settings":
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        updated = proactive_engine.update_settings(conn, body)
+                    finally:
+                        conn.close()
+                self.send_json(200, updated)
+                return
+            if path == "/api/memory/sync":
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        res = sync_memories(conn, body.get("facts") or [])
+                    finally:
+                        conn.close()
+                self.send_json(200, res)
+                return
+            mem_patch = re.fullmatch(r"/api/memory/(\d+)", path)
+            if mem_patch:
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        updated = update_memory_by_id(conn, int(mem_patch.group(1)), str(body.get("content") or ""))
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
+                        return
+                    finally:
+                        conn.close()
+                self.send_json(200 if updated else 404, {"ok": bool(updated), "memory": updated})
+                return
             if path == "/api/memory":
                 content = str(body.get("content") or "").strip()
                 with DB_LOCK:
@@ -1609,6 +1646,19 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     conn.close()
             self.send_json(200, {"modules": modules, "count": len(modules), "active_tool_count": len(active_tools)})
+            return
+        if path == "/api/proactive/settings":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    settings = proactive_engine.get_settings(conn)
+                finally:
+                    conn.close()
+            self.send_json(200, settings)
             return
         if path == "/api/memory":
             authorization = self.headers.get("Authorization", "")
@@ -1985,12 +2035,43 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/permissions":
             self._handle_update_permissions()
             return
-        if path == "/api/memory" or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
+        if path in ("/api/memory", "/api/memory/sync", "/api/proactive/settings") or re.fullmatch(r"/api/memory/\d+", path) or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
                 self.send_json(401, {"error": "unauthorized"})
                 return
             body = self.read_json_body() or {}
+            if path == "/api/proactive/settings":
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        updated = proactive_engine.update_settings(conn, body)
+                    finally:
+                        conn.close()
+                self.send_json(200, updated)
+                return
+            if path == "/api/memory/sync":
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        res = sync_memories(conn, body.get("facts") or [])
+                    finally:
+                        conn.close()
+                self.send_json(200, res)
+                return
+            mem_patch = re.fullmatch(r"/api/memory/(\d+)", path)
+            if mem_patch:
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        updated = update_memory_by_id(conn, int(mem_patch.group(1)), str(body.get("content") or ""))
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
+                        return
+                    finally:
+                        conn.close()
+                self.send_json(200 if updated else 404, {"ok": bool(updated), "memory": updated})
+                return
             if path == "/api/memory":
                 content = str(body.get("content") or "").strip()
                 with DB_LOCK:
@@ -2247,12 +2328,43 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/permissions":
             self._handle_update_permissions()
             return
-        if path == "/api/memory" or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
+        if path in ("/api/memory", "/api/memory/sync", "/api/proactive/settings") or re.fullmatch(r"/api/memory/\d+", path) or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
                 self.send_json(401, {"error": "unauthorized"})
                 return
             body = self.read_json_body() or {}
+            if path == "/api/proactive/settings":
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        updated = proactive_engine.update_settings(conn, body)
+                    finally:
+                        conn.close()
+                self.send_json(200, updated)
+                return
+            if path == "/api/memory/sync":
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        res = sync_memories(conn, body.get("facts") or [])
+                    finally:
+                        conn.close()
+                self.send_json(200, res)
+                return
+            mem_patch = re.fullmatch(r"/api/memory/(\d+)", path)
+            if mem_patch:
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        updated = update_memory_by_id(conn, int(mem_patch.group(1)), str(body.get("content") or ""))
+                    except ValueError as exc:
+                        self.send_json(400, {"error": str(exc)})
+                        return
+                    finally:
+                        conn.close()
+                self.send_json(200 if updated else 404, {"ok": bool(updated), "memory": updated})
+                return
             if path == "/api/memory":
                 content = str(body.get("content") or "").strip()
                 with DB_LOCK:
@@ -3159,11 +3271,22 @@ class Handler(BaseHTTPRequestHandler):
             and is_casual_fast_path(message.strip(), has_attachments=bool(body.get("images")))
         ):
             _fp_history = load_history(conversation_id)[-6:]
+            _fp_mems = []
+            try:
+                with DB_LOCK:
+                    _mc = db_connect()
+                    try:
+                        _fp_mems = [m["content"] for m in search_memories(_mc, message.strip(), limit=5)]
+                    finally:
+                        _mc.close()
+            except Exception:
+                pass
             _fp_routed = fast_path_chat(
                 message=message.strip(),
                 history=_fp_history,
                 groq_api_key=(read_secret("groq_api_key") or ""),
                 gemini_api_key=(read_secret("gemini_api_key") or ""),
+                memory_snippets=_fp_mems,
             )
             if _fp_routed and _fp_routed.get("answer"):
                 _fp_prov_raw = str(_fp_routed.get("provider") or "groq:llama-3.1-8b-instant")
