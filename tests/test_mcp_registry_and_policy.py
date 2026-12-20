@@ -16,6 +16,8 @@ import sdcp_policy
 import inference_router
 import oauth_manager
 import proactive_engine
+import mcp_safety
+import computer_use
 
 
 class TestMcpRegistryAndPolicy(unittest.TestCase):
@@ -130,6 +132,30 @@ class TestMcpRegistryAndPolicy(unittest.TestCase):
         s = proactive_engine.update_settings(self.conn, {"enabled": True, "quiet_start_hour": 23, "quiet_end_hour": 7})
         self.assertTrue(proactive_engine.is_quiet_hours(s, hour=2))
         self.assertFalse(proactive_engine.is_quiet_hours(s, hour=14))
+
+    def test_mcp_safety_redaction_and_audit(self) -> None:
+        redacted = mcp_safety.redact_secrets({"Authorization": "Bearer supersecrettoken12345", "api_key": "sk-1234567890abcdef", "note": "ok"})
+        self.assertEqual(redacted["api_key"], "[REDACTED]")
+        self.assertIn("[REDACTED]", redacted["Authorization"])
+        mcp_safety.log_tool_execution(self.conn, device="KiratsPC", tool="system_stats", args={"token": "secret123"}, tier="autonomous", ok=True, verified=True, duration_ms=42)
+        row = self.conn.execute("SELECT tool, redacted_args, verified FROM mcp_audit_log").fetchone()
+        self.assertEqual(row[0], "system_stats")
+        self.assertIn("[REDACTED]", row[1])
+        self.assertEqual(row[2], 1)
+
+    def test_computer_use_session_gating_and_takeover(self) -> None:
+        computer_use.stop_session()
+        blocked = computer_use.execute_ui_tool("ui_click", {"x": 10, "y": 20})
+        self.assertFalse(blocked["ok"])
+        computer_use.start_session(monitor_id=0, allow_input=False)
+        obs_only = computer_use.execute_ui_tool("ui_click", {"x": 10, "y": 20})
+        self.assertFalse(obs_only["ok"])
+        computer_use.start_session(monitor_id=0, allow_input=True)
+        uac_blocked = computer_use.execute_ui_tool("ui_type_text", {"text": "enter password for UAC prompt"})
+        self.assertFalse(uac_blocked["ok"])
+        stopped = computer_use.emergency_stop_takeover()
+        self.assertTrue(stopped["stopped"])
+        self.assertIsNone(computer_use.get_session())
 
 
 if __name__ == "__main__":

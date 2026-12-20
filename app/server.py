@@ -32,6 +32,8 @@ import mcp_registry
 import oauth_manager
 import tools_infra
 import proactive_engine
+import mcp_safety
+import computer_use
 import web_research
 import cloud_connectors
 import osint_tools
@@ -1454,12 +1456,30 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/permissions":
             self._handle_update_permissions()
             return
-        if path in ("/api/memory", "/api/memory/sync", "/api/proactive/settings") or re.fullmatch(r"/api/memory/\d+", path) or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
+        if path in ("/api/memory", "/api/memory/sync", "/api/proactive/settings", "/api/computer-use/execute") or re.fullmatch(r"/api/computer-use/session/(start|pause|resume|stop|takeover)", path) or re.fullmatch(r"/api/memory/\d+", path) or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
                 self.send_json(401, {"error": "unauthorized"})
                 return
             body = self.read_json() or {}
+            cu_sess = re.fullmatch(r"/api/computer-use/session/(start|pause|resume|stop|takeover)", path)
+            if cu_sess:
+                act = cu_sess.group(1)
+                if act == "start":
+                    self.send_json(200, {"ok": True, "session": computer_use.start_session(int(body.get("monitor_id", 0)), bool(body.get("allow_input", False)), str(body.get("device", "KiratsPC")))})
+                elif act == "pause":
+                    self.send_json(200, computer_use.pause_session())
+                elif act == "resume":
+                    self.send_json(200, computer_use.resume_session())
+                elif act == "takeover":
+                    self.send_json(200, computer_use.emergency_stop_takeover())
+                else:
+                    self.send_json(200, computer_use.stop_session())
+                return
+            if path == "/api/computer-use/execute":
+                res = computer_use.execute_ui_tool(str(body.get("tool") or ""), body.get("args") or {})
+                self.send_json(200 if res.get("ok") else 403, res)
+                return
             if path == "/api/proactive/settings":
                 with DB_LOCK:
                     conn = db_connect()
@@ -1658,6 +1678,13 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     conn.close()
             self.send_json(200, {"modules": modules, "count": len(modules), "active_tool_count": len(active_tools)})
+            return
+        if path == "/api/devices/health":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            self.send_json(200, mcp_safety.get_device_health_snapshot())
             return
         if path == "/api/proactive/settings":
             authorization = self.headers.get("Authorization", "")
@@ -2047,12 +2074,30 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/permissions":
             self._handle_update_permissions()
             return
-        if path in ("/api/memory", "/api/memory/sync", "/api/proactive/settings") or re.fullmatch(r"/api/memory/\d+", path) or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
+        if path in ("/api/memory", "/api/memory/sync", "/api/proactive/settings", "/api/computer-use/execute") or re.fullmatch(r"/api/computer-use/session/(start|pause|resume|stop|takeover)", path) or re.fullmatch(r"/api/memory/\d+", path) or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
                 self.send_json(401, {"error": "unauthorized"})
                 return
             body = self.read_json() or {}
+            cu_sess = re.fullmatch(r"/api/computer-use/session/(start|pause|resume|stop|takeover)", path)
+            if cu_sess:
+                act = cu_sess.group(1)
+                if act == "start":
+                    self.send_json(200, {"ok": True, "session": computer_use.start_session(int(body.get("monitor_id", 0)), bool(body.get("allow_input", False)), str(body.get("device", "KiratsPC")))})
+                elif act == "pause":
+                    self.send_json(200, computer_use.pause_session())
+                elif act == "resume":
+                    self.send_json(200, computer_use.resume_session())
+                elif act == "takeover":
+                    self.send_json(200, computer_use.emergency_stop_takeover())
+                else:
+                    self.send_json(200, computer_use.stop_session())
+                return
+            if path == "/api/computer-use/execute":
+                res = computer_use.execute_ui_tool(str(body.get("tool") or ""), body.get("args") or {})
+                self.send_json(200 if res.get("ok") else 403, res)
+                return
             if path == "/api/proactive/settings":
                 with DB_LOCK:
                     conn = db_connect()
@@ -2340,12 +2385,30 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/permissions":
             self._handle_update_permissions()
             return
-        if path in ("/api/memory", "/api/memory/sync", "/api/proactive/settings") or re.fullmatch(r"/api/memory/\d+", path) or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
+        if path in ("/api/memory", "/api/memory/sync", "/api/proactive/settings", "/api/computer-use/execute") or re.fullmatch(r"/api/computer-use/session/(start|pause|resume|stop|takeover)", path) or re.fullmatch(r"/api/memory/\d+", path) or re.fullmatch(r"/api/integrations/[a-z0-9_]+/(toggle|test|config)", path) or re.fullmatch(r"/api/agent/(confirm|cancel)/[A-Za-z0-9_-]+", path):
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
                 self.send_json(401, {"error": "unauthorized"})
                 return
             body = self.read_json() or {}
+            cu_sess = re.fullmatch(r"/api/computer-use/session/(start|pause|resume|stop|takeover)", path)
+            if cu_sess:
+                act = cu_sess.group(1)
+                if act == "start":
+                    self.send_json(200, {"ok": True, "session": computer_use.start_session(int(body.get("monitor_id", 0)), bool(body.get("allow_input", False)), str(body.get("device", "KiratsPC")))})
+                elif act == "pause":
+                    self.send_json(200, computer_use.pause_session())
+                elif act == "resume":
+                    self.send_json(200, computer_use.resume_session())
+                elif act == "takeover":
+                    self.send_json(200, computer_use.emergency_stop_takeover())
+                else:
+                    self.send_json(200, computer_use.stop_session())
+                return
+            if path == "/api/computer-use/execute":
+                res = computer_use.execute_ui_tool(str(body.get("tool") or ""), body.get("args") or {})
+                self.send_json(200 if res.get("ok") else 403, res)
+                return
             if path == "/api/proactive/settings":
                 with DB_LOCK:
                     conn = db_connect()
