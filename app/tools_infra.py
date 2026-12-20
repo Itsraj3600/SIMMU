@@ -104,10 +104,9 @@ def plan_and_execute_kiratspc_nl(message: str, conn: sqlite3.Connection | None =
         return {"handled": True, "guarded": False, "tool": "system_stats", "result": res}
 
     # 2. Open URL or launch app
-    m_open = re.search(r"\b(?:open|launch|start)\s+([a-z0-9._:/-]+(?:\s+[a-z0-9._-]+)?)", low)
+    m_open = re.search(r"\b(?:open|launch|start)\s+(.+?)(?:\s+(?:on|in)\s+(?:kirats?\s*pc|my\s+pc|windows\s+pc|desktop\s+pc|the\s+pc|pc|windows)\b|$)", low)
     if m_open:
         target = m_open.group(1).strip()
-        target = re.sub(r"\s+(?:on|in)\s+.*$", "", target).strip()
         if target.startswith(("http://", "https://")):
             res = kiratspc_call("open_url", {"url": target}, conn=conn)
             return {"handled": True, "guarded": False, "tool": "open_url", "result": res}
