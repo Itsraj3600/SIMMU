@@ -36,16 +36,33 @@ data class OfflineModelDownloadState(
  * Resumable Wi-Fi-aware GGUF model downloader for Qwen3-4B (Q6_K primary, Q4_K_M fallback).
  * Never bundles any .gguf inside the APK.
  */
-class OfflineModelManager(private val context: Context) {
+class OfflineModelManager private constructor(private val context: Context) {
 
     companion object {
         const val DEFAULT_Q6_K_URL =
-            "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/qwen3-4b-q6_k.gguf"
+            "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q6_K.gguf"
         const val DEFAULT_Q4_K_M_URL =
-            "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/qwen3-4b-q4_k_m.gguf"
+            "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf"
+
+        val KNOWN_MODEL_FILENAMES = listOf(
+            OfflineLlamaEngine.MODEL_Q6_K,
+            "Qwen3-4B-Q6_K.gguf",
+            OfflineLlamaEngine.MODEL_Q4_K_M,
+            "Qwen3-4B-Q4_K_M.gguf"
+        )
+
+        @Volatile
+        private var instance: OfflineModelManager? = null
+
+        fun getInstance(context: Context): OfflineModelManager =
+            instance ?: synchronized(this) {
+                instance ?: OfflineModelManager(context.applicationContext).also { instance = it }
+            }
     }
 
     private val client = OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
@@ -55,41 +72,48 @@ class OfflineModelManager(private val context: Context) {
 
     private fun modelsDir(): File = File(context.filesDir, "models").apply { mkdirs() }
 
-    fun refreshState(): OfflineModelDownloadState {
-        val q6 = File(modelsDir(), OfflineLlamaEngine.MODEL_Q6_K)
-        if (q6.exists() && q6.length() > 100_000_000L) {
-            return OfflineModelDownloadState(
-                status = ModelDownloadStatus.DOWNLOADED,
-                modelFileName = q6.name,
-                progressPercent = 100,
-                downloadedBytes = q6.length(),
-                totalBytes = q6.length(),
-                message = "Downloaded (${q6.length() / (1024 * 1024)} MB)"
-            )
+    private fun findDownloadedModelFile(): File? {
+        val dir = modelsDir()
+        for (name in KNOWN_MODEL_FILENAMES) {
+            val f = File(dir, name)
+            if (f.exists() && f.length() > 100_000_000L) return f
         }
-        val q4 = File(modelsDir(), OfflineLlamaEngine.MODEL_Q4_K_M)
-        if (q4.exists() && q4.length() > 100_000_000L) {
-            return OfflineModelDownloadState(
-                status = ModelDownloadStatus.DOWNLOADED,
-                modelFileName = q4.name,
-                progressPercent = 100,
-                downloadedBytes = q4.length(),
-                totalBytes = q4.length(),
-                message = "Downloaded (${q4.length() / (1024 * 1024)} MB)"
-            )
-        }
-        return OfflineModelDownloadState(
-            status = ModelDownloadStatus.NOT_DOWNLOADED,
-            message = "Not downloaded"
-        )
+        return dir.listFiles { f ->
+            f.isFile && f.name.endsWith(".gguf", ignoreCase = true) && f.length() > 100_000_000L
+        }?.maxByOrNull { it.length() }
     }
 
-    fun isOnWifi(): Boolean {
+    fun refreshState(): OfflineModelDownloadState {
+        val current = _state?.value
+        if (current != null && (current.status == ModelDownloadStatus.DOWNLOADING || current.status == ModelDownloadStatus.VERIFYING)) {
+            return current
+        }
+        val found = findDownloadedModelFile()
+        val next = if (found != null) {
+            OfflineModelDownloadState(
+                status = ModelDownloadStatus.DOWNLOADED,
+                modelFileName = found.name,
+                progressPercent = 100,
+                downloadedBytes = found.length(),
+                totalBytes = found.length(),
+                message = "Downloaded · ${found.name} (${found.length() / (1024 * 1024)} MB)"
+            )
+        } else {
+            OfflineModelDownloadState(
+                status = ModelDownloadStatus.NOT_DOWNLOADED,
+                message = "Not downloaded"
+            )
+        }
+        _state?.value = next
+        return next
+    }
+
+    fun isOnWifi(): Boolean = runCatching {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-    }
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }.getOrDefault(false)
 
     suspend fun downloadModel(
         useQ4Fallback: Boolean = false,
@@ -123,14 +147,23 @@ class OfflineModelManager(private val context: Context) {
             }
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful && resp.code != 206) {
+                    val reason = resp.message.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
                     _state.value = OfflineModelDownloadState(
                         status = ModelDownloadStatus.ERROR,
                         modelFileName = fileName,
-                        message = "Download failed (HTTP ${resp.code})"
+                        message = "Download failed (HTTP ${resp.code}$reason)"
                     )
                     return@withContext false
                 }
-                val body = resp.body ?: return@withContext false
+                val body = resp.body
+                if (body == null) {
+                    _state.value = OfflineModelDownloadState(
+                        status = ModelDownloadStatus.ERROR,
+                        modelFileName = fileName,
+                        message = "Download failed: empty response body"
+                    )
+                    return@withContext false
+                }
                 val contentLength = body.contentLength()
                 val totalBytes = if (resp.code == 206 && contentLength > 0) existingBytes + contentLength else contentLength
 

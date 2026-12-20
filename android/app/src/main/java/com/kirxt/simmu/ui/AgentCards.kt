@@ -29,6 +29,7 @@ fun AgentStepProgressBar(
     maxSteps: Int = 8,
     statusLabel: String,
     onCancel: () -> Unit,
+    showStepCounter: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -43,16 +44,19 @@ fun AgentStepProgressBar(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(Modifier.weight(1f)) {
-                Text(
-                    text = "Step ${currentStep.coerceIn(1, maxSteps)} / $maxSteps",
-                    color = Color(0xFF93C5FD),
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp
-                )
+                if (showStepCounter) {
+                    Text(
+                        text = "Step ${currentStep.coerceIn(1, maxSteps)} / $maxSteps",
+                        color = Color(0xFF93C5FD),
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    )
+                }
                 Text(
                     text = statusLabel,
-                    color = Color(0xFFD1D5DB),
-                    fontSize = 11.sp
+                    color = if (showStepCounter) Color(0xFFD1D5DB) else Color(0xFF93C5FD),
+                    fontWeight = if (showStepCounter) FontWeight.Normal else FontWeight.Medium,
+                    fontSize = if (showStepCounter) 11.sp else 12.sp
                 )
             }
             TextButton(onClick = onCancel) {

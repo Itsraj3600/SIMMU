@@ -159,6 +159,14 @@ data class EncryptedVaultRecord(
     val keyVersion: Int = 1
 )
 
+data class OAuthAccount(
+    val id: String,
+    val provider: String,
+    val email: String,
+    val displayName: String = "",
+    val scopes: List<String> = emptyList()
+)
+
 object SimmuApiClient {
     private const val BASE_URL = "https://simmu.kirxt.xyz"
 
@@ -1088,6 +1096,57 @@ object SimmuApiClient {
             val body = readBody(conn, status)
             if (status !in 200..299) throw IOException(errorMessage(body, status))
             return JSONObject(body).optBoolean("cancelled", true)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun getConnectedOAuthAccounts(token: String): List<OAuthAccount> {
+        val conn = openConnection("/api/oauth/accounts", "GET", token)
+        try {
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) return emptyList()
+            val arr = JSONObject(body).optJSONArray("accounts") ?: JSONArray()
+            val out = mutableListOf<OAuthAccount>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val scopesArr = obj.optJSONArray("scopes") ?: JSONArray()
+                val scopes = (0 until scopesArr.length()).mapNotNull { scopesArr.optString(it, null) }
+                out.add(
+                    OAuthAccount(
+                        id = obj.optString("id", obj.optString("account_id", "")),
+                        provider = obj.optString("provider", "").lowercase(),
+                        email = obj.optString("email", obj.optString("username", "")),
+                        displayName = obj.optString("display_name", obj.optString("name", "")),
+                        scopes = scopes
+                    )
+                )
+            }
+            return out.filter { it.id.isNotBlank() || it.email.isNotBlank() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun getOAuthStartUrl(provider: String, token: String = ""): String {
+        val clean = provider.trim().lowercase()
+        val base = "$BASE_URL/api/oauth/$clean/start"
+        return if (token.isNotBlank()) {
+            "$base?token=${java.net.URLEncoder.encode(token, "UTF-8")}"
+        } else {
+            base
+        }
+    }
+
+    fun disconnectOAuthAccount(token: String, accountId: String): Boolean {
+        val encoded = java.net.URLEncoder.encode(accountId, "UTF-8")
+        val conn = openConnection("/api/oauth/accounts/$encoded", "DELETE", token)
+        try {
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            return true
         } finally {
             conn.disconnect()
         }
