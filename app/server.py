@@ -1459,7 +1459,7 @@ class Handler(BaseHTTPRequestHandler):
             if not (auth_ok(authorization) or is_admin(authorization)):
                 self.send_json(401, {"error": "unauthorized"})
                 return
-            body = self.read_json_body() or {}
+            body = self.read_json() or {}
             if path == "/api/proactive/settings":
                 with DB_LOCK:
                     conn = db_connect()
@@ -2040,7 +2040,7 @@ class Handler(BaseHTTPRequestHandler):
             if not (auth_ok(authorization) or is_admin(authorization)):
                 self.send_json(401, {"error": "unauthorized"})
                 return
-            body = self.read_json_body() or {}
+            body = self.read_json() or {}
             if path == "/api/proactive/settings":
                 with DB_LOCK:
                     conn = db_connect()
@@ -2333,7 +2333,7 @@ class Handler(BaseHTTPRequestHandler):
             if not (auth_ok(authorization) or is_admin(authorization)):
                 self.send_json(401, {"error": "unauthorized"})
                 return
-            body = self.read_json_body() or {}
+            body = self.read_json() or {}
             if path == "/api/proactive/settings":
                 with DB_LOCK:
                     conn = db_connect()
