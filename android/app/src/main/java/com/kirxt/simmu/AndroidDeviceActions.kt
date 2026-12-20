@@ -79,6 +79,11 @@ sealed class DeviceActionOutcome {
 
 /** Universal allow-listed local phone & screen actions respecting RiskPolicyStore. */
 object AndroidDeviceActions {
+    private val REMOTE_DEVICE_GUARD = Regex(
+        "\\b(kirats?\\s*pc|my\\s+pc|on\\s+pc|laptop|desktop|windows|homelab|server|chromecast|android\\s*tv|living\\s*room\\s*tv|on\\s+tv)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
     fun execute(context: Context, raw: String): String? {
         return when (val outcome = planOrExecute(context, raw)) {
             DeviceActionOutcome.NotLocal -> null
@@ -89,6 +94,9 @@ object AndroidDeviceActions {
     }
 
     fun planOrExecute(context: Context, raw: String): DeviceActionOutcome {
+        if (REMOTE_DEVICE_GUARD.containsMatchIn(raw)) {
+            return DeviceActionOutcome.NotLocal
+        }
         val policy = RiskPolicyStore.load(context)
         val normalized = raw.trim().lowercase()
             .replace(Regex("[’']"), "")
