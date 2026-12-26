@@ -39,6 +39,7 @@ import cloud_connectors
 import osint_tools
 import simmu_power_suite
 import antigravity_orchestrator
+import self_builder
 import agent_loop
 import simmu_mail
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -4460,6 +4461,7 @@ def main():
     osint_tools.init_db(conn)
     simmu_power_suite.init_db(conn)
     antigravity_orchestrator.init_db(conn)
+    self_builder.init_db(conn)
     conn.close()
     simmu_power_suite.start_background_workers(db_connect, DB_LOCK, wajo_fo_mcp)
     try:

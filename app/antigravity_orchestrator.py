@@ -14,7 +14,9 @@ AUTHORITATIVE INFRASTRUCTURE MAP (Kirat's Ecosystem — 100% verified):
 
 1. HOMELAB (kirxt-homelab · LAN 10.0.0.248 · Tailscale 100.86.4.2 · Linux · 24/7):
    - Role: Simmu's always-on brain + all self-hosted Docker services.
-   - Local Private AI: OnePlus Nord CE 2 over USB ADB (oneplus-llm.service, http://host.docker.internal:11435/v1, model simmu-local / gemma-3-4b-it-Q4_K_M) for strictly private messages and cloud-outage fallback.
+   - Local Private AI & OnePlus Nord CE 2 Bridge: OnePlus Nord CE 2 over USB ADB (`oneplus-llm.service`, `http://host.docker.internal:11435/v1`, model `simmu-local` / `gemma-3-4b-it-Q4_K_M`) for strictly private messages and cloud-outage fallback, PLUS USB/ADB + Bluetooth HFP outbound AI calling bridge (`scripts/simmu_bt_call_bridge.py` + `app/simmu_mail.py`) for 2ndLine calls and recordings.
+   - Live Composio v3 Bridge: `app/tools_composio.py` connects Composio OAuth v3 toolkits (Gmail, Calendar, Contacts, Drive, etc.) dynamically when configured.
+   - Full SIMMU Git Repo & CI/CD on Homelab: `/home/kirxt/.gemini/antigravity-cli/scratch/SIMMU` (`Itsraj3600/SIMMU`) with branches `backend` and `android-app`. Android APKs are built & signed automatically by GitHub Actions (`.github/workflows/build-android.yml`) whenever a `vX.Y.Z` tag is pushed — so `kirxt-homelab` handles BOTH backend and Android feature builds without needing `KiratsPC` (only route to `kirats_pc` for Windows-only desktop/PC tasks).
    - Antigravity on Homelab: /home/kirxt/.local/bin/agy (v1.5.18), daemon antigravity-cli-daemon.service ("Kirat's Homelab"). Headless dispatch: agy -p "<prompt>" --output-format json --mode auto.
    - Docker compose stacks under /opt/homelab/compose/:
      * simmu (simmu-api at 100.86.4.2:8787 -> https://simmu.kirxt.xyz: SQLite memory, Wajo Fo MCP, Tavily, Jina, Shift Prep, Watchdog, Audit Log)
@@ -48,14 +50,14 @@ AUTHORITATIVE INFRASTRUCTURE MAP (Kirat's Ecosystem — 100% verified):
 ROUTING & AUTONOMY RULE FOR ANTIGRAVITY ORCHESTRATION:
 - Normal / read-only / inspection / listing / status tasks on HOMELAB or KIRATSPC run AUTOMATICALLY without asking Kirat for permission.
 - ONLY destructive or important/high-impact actions (delete/wipe/format, restart/stop/shutdown/reboot, credential/firewall/VPN/registry mutations, or code/APK builds & deployments) require Kirat's confirmation.
-- Route to HOMELAB Antigravity for: Docker containers, Plex, Immich, Nextcloud, Paperless, Stirling-PDF, AdGuard, Movie Bot, qBittorrent, Cloudflare/Tailscale/VPN, cron/backups, or simmu-api backend-only changes.
-- Route to KIRATSPC Antigravity for: Simmu Android app UI/features/APK builds, Simmu-PC desktop client, iOS app builds, Windows files/processes on KiratsPC, or cross-stack features needing an Android APK update.
+- Route to HOMELAB Antigravity for: Docker containers, Plex, Immich, Nextcloud, Paperless, Stirling-PDF, AdGuard, Movie Bot, qBittorrent, Cloudflare/Tailscale/VPN, cron/backups, simmu-api backend changes, OnePlus ADB/Bluetooth scripts, AND Simmu Android app UI/features/APK builds (pushed to `android-app` + `vX.Y.Z` tag -> GitHub Actions `.github/workflows/build-android.yml`).
+- Route to KIRATSPC Antigravity ONLY for: Windows-only desktop/PC tasks (Simmu-PC desktop client, Windows files/processes/registry on KiratsPC, or local Windows IDE/iOS builds).
 """.strip()
 
 AGY_TASK_PATTERN = re.compile(r"\bantigravity\b", re.IGNORECASE)
 
 KIRATSPC_HINT_PATTERN = re.compile(
-    r"\b(android|apk|s24|galaxy|simmu\s+app|ui|button|screen|settings|vault|wake\s*word|simmu[\s-]pc|kirats?\s*pc|my\s+pc|windows|ios|iphone|build\s+(?:a|an)\s+update|popup|thumbnail|screenshot|paste|swipe)\b",
+    r"\b(simmu[\s-]pc|kirats?\s*pc|my\s+pc|windows|vivobook|ios|iphone|desktop\s+client|pc\s+app)\b",
     re.IGNORECASE,
 )
 

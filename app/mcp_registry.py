@@ -28,6 +28,7 @@ import tools_infra
 import tools_composio
 import oauth_manager
 import simmu_mail
+import self_builder
 
 OAUTH_PROVIDER_FOR_MODULE = {
     "gmail": "google",
@@ -374,13 +375,15 @@ MODULE_DEFINITIONS: list[dict[str, Any]] = [
         "category": "Device & Infra",
         "requires_network": True,
         "tier": "guarded",
-        "guarded_actions": ["docker_restart"],
+        "guarded_actions": ["docker_restart", "self_build_feature"],
         "config_keys": ["apps_kirxt_url"],
-        "description": "Docker containers, systemd services & apps.kirxt.xyz status (restarts = guarded).",
+        "description": "Docker containers, systemd services, apps.kirxt.xyz & SIMMU Self-Builder (restarts & builds = guarded).",
         "tools": [
             {"name": "homelab_docker_ps", "description": "List running Docker containers on kirxt-homelab", "tier": "autonomous"},
             {"name": "homelab_apps_health", "description": "Check apps.kirxt.xyz and homelab health", "tier": "autonomous"},
             {"name": "homelab_docker_restart", "description": "Restart a Docker container on kirxt-homelab", "tier": "guarded"},
+            {"name": "self_plan_feature", "description": "Read-only discovery + Lead Architect plan for adding/fixing any SIMMU feature (backend, hardware/ADB/Bluetooth, or Android app)", "tier": "autonomous"},
+            {"name": "self_build_feature", "description": "Queue an approved SIMMU Self-Builder implementation, test, deploy & CI-watch job on kirxt-homelab", "tier": "guarded"},
             {"name": "kiratspc_system_stats", "description": "Get live CPU, RAM, GPU, disk, and uptime stats from KiratsPC", "tier": "autonomous"},
             {"name": "kiratspc_launch_app", "description": "Launch a desktop application on KiratsPC (e.g. notepad, chrome, code, spotify, calc)", "tier": "autonomous"},
             {"name": "kiratspc_open_url", "description": "Open a URL in the default browser on KiratsPC", "tier": "autonomous"},
@@ -702,6 +705,22 @@ TOOL_PARAM_SCHEMAS: dict[str, dict[str, Any]] = {
     "homelab_docker_ps": {"type": "object", "properties": {}, "required": []},
     "homelab_apps_health": {"type": "object", "properties": {}, "required": []},
     "homelab_docker_restart": {"type": "object", "properties": {"container": {"type": "string", "description": "Docker container name"}}, "required": ["container"]},
+    "self_plan_feature": {
+        "type": "object",
+        "properties": {
+            "feature_request": {"type": "string", "description": "What Kirat wants added, integrated, changed, or fixed in SIMMU"},
+            "scope": {"type": "string", "description": "Target scope: auto, backend, android, hardware, or fullstack (default: auto)"},
+        },
+        "required": ["feature_request"],
+    },
+    "self_build_feature": {
+        "type": "object",
+        "properties": {
+            "plan_id": {"type": "string", "description": "Plan ID returned by self_plan_feature"},
+            "technical_spec": {"type": "string", "description": "Direct technical spec if Kirat already approved without a plan_id"},
+        },
+        "required": [],
+    },
     "kiratspc_system_stats": {"type": "object", "properties": {}, "required": []},
     "kiratspc_launch_app": {"type": "object", "properties": {"app": {"type": "string", "description": "App name/executable (e.g. notepad, chrome, code, spotify, calc)"}}, "required": ["app"]},
     "kiratspc_open_url": {"type": "object", "properties": {"url": {"type": "string", "description": "URL to open on KiratsPC"}}, "required": ["url"]},
@@ -835,4 +854,18 @@ def dispatch_tool(conn: sqlite3.Connection, tool_name: str, args: dict[str, Any]
         return {"ok": True, "device": "kirats-s24", "transport": "sdcp_shizuku"}
     if tool_name == "simmu_make_call":
         return simmu_mail.queue_outbound_call(conn, str(args.get("target", "")), str(args.get("goal", "")))
+    if tool_name == "self_plan_feature":
+        return self_builder.self_plan_feature(
+            conn,
+            str(args.get("feature_request", "")),
+            str(args.get("scope", "auto")),
+            conversation_id=str(args.get("conversation_id", "")),
+        )
+    if tool_name == "self_build_feature":
+        return self_builder.self_build_feature(
+            conn,
+            plan_id=str(args.get("plan_id", "")),
+            technical_spec=str(args.get("technical_spec", "")),
+            conversation_id=str(args.get("conversation_id", "")),
+        )
     return {"ok": False, "error": f"Unknown MCP tool: {tool_name}"}

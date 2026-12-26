@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Unit tests for SIMMU Self-Builder workflow, SQLite persistence, policy tiers, and routing."""
+from __future__ import annotations
+
+import sqlite3
+import unittest
+
+import agent_loop
+import antigravity_orchestrator
+import mcp_registry
+import sdcp_policy
+import self_builder
+
+
+class TestSelfBuilder(unittest.TestCase):
+    def setUp(self) -> None:
+        self.conn = sqlite3.connect(":memory:")
+        mcp_registry.initialize(self.conn)
+        self_builder.init_db(self.conn)
+
+    def tearDown(self) -> None:
+        self.conn.close()
+
+    def test_policy_classification_autonomous_vs_guarded(self) -> None:
+        plan_tier, _ = sdcp_policy.classify_tool_tier(
+            "self_plan_feature", {"feature_request": "Add a dark mode toggle"}
+        )
+        build_tier, _ = sdcp_policy.classify_tool_tier(
+            "self_build_feature", {"plan_id": "plan_12345"}
+        )
+        self.assertEqual(plan_tier, "autonomous")
+        self.assertEqual(build_tier, "guarded")
+        self.assertIn("self_build_feature", sdcp_policy.GUARDED_TOOLS)
+        self.assertNotIn("self_plan_feature", sdcp_policy.GUARDED_TOOLS)
+
+    def test_mcp_registry_exposes_self_builder_tools(self) -> None:
+        tools = mcp_registry.get_active_llm_tools(self.conn)
+        by_name = {t["name"]: t for t in tools}
+        self.assertIn("self_plan_feature", by_name)
+        self.assertIn("self_build_feature", by_name)
+        self.assertEqual(by_name["self_plan_feature"]["tier"], "autonomous")
+        self.assertEqual(by_name["self_build_feature"]["tier"], "guarded")
+
+    def test_plan_creation_and_sqlite_persistence(self) -> None:
+        def fake_architect(conn, req, scope, discovery):
+            return {
+                "title": "Add OnePlus Battery Status Tool",
+                "summary_for_kirat": "• Reads OnePlus battery via ADB\n• Exposes autonomous MCP tool\n• Tested & deployed via CI",
+                "technical_spec": "Add adb battery query in app/tools_infra.py and register in app/mcp_registry.py.",
+                "test_plan": "Run python3 -m unittest tests/test_self_builder.py",
+            }
+
+        res = self_builder.self_plan_feature(
+            self.conn,
+            "Add a tool to check OnePlus battery over ADB",
+            scope="auto",
+            conversation_id="conv_abc",
+            llm_architect=fake_architect,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["scope"], "hardware")
+        self.assertEqual(res["status"], "planned")
+        self.assertTrue(res["plan_id"].startswith("plan_"))
+
+        stored = self_builder.get_plan(self.conn, res["plan_id"])
+        self.assertIsNotNone(stored)
+        assert stored is not None
+        self.assertEqual(stored["title"], "Add OnePlus Battery Status Tool")
+        self.assertEqual(stored["status"], "planned")
+        self.assertEqual(stored["conversation_id"], "conv_abc")
+
+    def test_self_build_feature_queues_homelab_job_with_guardrails(self) -> None:
+        plan_res = self_builder.self_plan_feature(
+            self.conn,
+            "Add a new quick-action button in the Android app UI",
+            scope="android",
+            llm_architect=lambda *_: None,  # exercises fallback architect
+        )
+        self.assertTrue(plan_res["ok"])
+        build_res = self_builder.self_build_feature(
+            self.conn,
+            plan_id=plan_res["plan_id"],
+            start_ci_watch=False,
+        )
+        self.assertTrue(build_res["ok"])
+        self.assertEqual(build_res["target"], "homelab")
+        self.assertEqual(build_res["status"], "building")
+
+        job = antigravity_orchestrator.get_job(self.conn, build_res["job_id"])
+        self.assertIsNotNone(job)
+        assert job is not None
+        self.assertEqual(job["target"], "homelab")
+        self.assertEqual(job["status"], "queued")
+
+        stored = self_builder.get_plan(self.conn, plan_res["plan_id"])
+        assert stored is not None
+        self.assertEqual(stored["status"], "building")
+        self.assertEqual(stored["job_id"], build_res["job_id"])
+
+    def test_orchestrator_knowledge_and_routing(self) -> None:
+        knowledge = antigravity_orchestrator.MASTER_INFRA_KNOWLEDGE
+        self.assertIn("Itsraj3600/SIMMU", knowledge)
+        self.assertIn("build-android.yml", knowledge)
+        self.assertIn("simmu_bt_call_bridge.py", knowledge)
+        self.assertIn("Composio", knowledge)
+        # Android builds now route to homelab, Windows desktop tasks route to kirats_pc
+        self.assertEqual(antigravity_orchestrator.choose_target_machine("Build a new Android APK button"), "homelab")
+        self.assertEqual(antigravity_orchestrator.choose_target_machine("Open Notepad on KiratsPC Windows"), "kirats_pc")
+
+    def test_agent_loop_injects_self_builder_directive(self) -> None:
+        captured_messages = []
+
+        def fake_llm(messages, system_prompt, tools, api_keys, provider_order):
+            captured_messages.extend(messages)
+            return {"content": "Ready to plan!", "tool_calls": [], "provider": "groq", "model": "test"}
+
+        res = agent_loop.run_agent_loop(
+            self.conn,
+            message="Add a new feature to SIMMU",
+            history=[],
+            system_prompt="You are SIMMU.",
+            api_keys={"groq": "fake"},
+            llm_caller=fake_llm,
+        )
+        self.assertTrue(res["ok"])
+        self.assertIn("self_plan_feature", captured_messages[0]["content"])
+        self.assertIn("self_build_feature", captured_messages[0]["content"])
+
+
+if __name__ == "__main__":
+    unittest.main()

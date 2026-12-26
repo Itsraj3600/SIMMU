@@ -28,6 +28,16 @@ import sdcp_policy
 
 MAX_AGENT_STEPS = getattr(sdcp_policy, "MAX_AGENT_STEPS", 8)
 
+SELF_BUILDER_SYSTEM_DIRECTIVE = (
+    "SIMMU SELF-BUILDER WORKFLOW (MANDATORY):\n"
+    "Whenever Kirat asks you to add a new capability, integrate a device/hardware "
+    "(such as OnePlus ADB/2ndLine/Bluetooth), change your own Android UI, or fix one of your own bugs:\n"
+    "1. NEVER tell Kirat to go build it elsewhere or on KiratsPC.\n"
+    "2. Immediately call `self_plan_feature` (autonomous, read-only) to inspect the repo/hardware and draft a structured plan.\n"
+    "3. Present the crisp 3-bullet `summary_for_kirat` and ask for 1-tap approval.\n"
+    "4. Once Kirat says go / approves, call `self_build_feature(plan_id=...)` (guarded) and track it to completion with CI Watch & Self-Heal."
+)
+
 _PAUSED_LOCK = threading.RLock()
 _PAUSED_LOOPS: dict[str, dict[str, Any]] = {}
 
@@ -303,10 +313,16 @@ def run_agent_loop(
     caller = llm_caller or _default_llm_step
     dispatcher = tool_dispatcher or mcp_registry.dispatch_tool
 
+    effective_system_prompt = system_prompt or ""
+    if "SIMMU SELF-BUILDER WORKFLOW" not in effective_system_prompt:
+        effective_system_prompt = (
+            (effective_system_prompt + "\n\n" + SELF_BUILDER_SYSTEM_DIRECTIVE).strip()
+        )
+
     if initial_messages is not None:
         messages = list(initial_messages)
     else:
-        messages = [{"role": "system", "content": system_prompt}]
+        messages = [{"role": "system", "content": effective_system_prompt}]
         for h in (history or [])[-8:]:
             if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
                 messages.append({"role": h["role"], "content": str(h["content"])[:2000]})
