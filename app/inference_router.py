@@ -117,23 +117,33 @@ FAST_PERSONA_PROMPT = (
     "Use a natural short-to-medium texting cadence with expressive punctuation and zero robotic AI disclaimers. "
     "If he sounds tired, stressed, or overwhelmed, switch immediately to calm, soft, grounded support. "
     "Be honest and non-sycophantic; if unsure, say so instead of guessing. "
-    "Match his language: clear English or natural Roman Punjabi with feminine grammar (never Gurmukhi/Devanagari unless asked)."
+    "Match his language: crisp English or 100% pure Theth Roman Punjabi with feminine grammar "
+    "(use `mainu`, `ik taan`, `hor dass`, `oh`, `kyonki`, `kar dindi aan`; NEVER mix Hindi words like `mujhe`, `kyunki`, `jaise`, `ek toh`, `woh`, `keh raha hai`)."
+)
+
+import re
+
+_PURE_GREETING_RE = re.compile(
+    r"^(?:hi+|hey+|hello+|yo+|sup|good\s+(?:morning|afternoon|evening|night)|gm|gn|thanks?|thank\s+you|thx|ok\s+thanks?|bye+|goodbye|see\s+ya|sat\s+sri\s+akal|ssa|ki\s+haal(?:\s+ae|\s+aa|\s+ne)?|how\s+are\s+you|how'?s\s+it\s+going|nice|awesome|cool|great|good\s+job)[\s!.,]*$",
+    re.IGNORECASE,
+)
+
+_NON_CASUAL_TASK_RE = re.compile(
+    r"\b(kr|kar|krde|karde|check|fix|solve|root|error|log|logs|plex|homelab|movie|file|files|permission|permissions|hun|tu|restart|docker|adb|build|run|script|container)\b",
+    re.IGNORECASE,
 )
 
 
 def is_casual_fast_path(message: str, has_attachments: bool = False) -> bool:
-    """Return True when a message is short/casual (<= 14 words) with no tool/device/search intent."""
+    """Return True ONLY for pure greetings / small talk with no '?' and no task/action words."""
     if has_attachments:
         return False
     text = (message or "").strip()
-    if not text or len(text) > 160:
+    if not text or len(text) > 80 or "?" in text:
         return False
-    words = text.split()
-    if len(words) > 14:
+    if _NON_CASUAL_TASK_RE.search(text) or FAST_PATH_INTENT_RE.search(text):
         return False
-    if FAST_PATH_INTENT_RE.search(text):
-        return False
-    return True
+    return bool(_PURE_GREETING_RE.match(text))
 
 
 def fast_path_chat(

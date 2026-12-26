@@ -44,6 +44,10 @@ _BLUFF_STALL_RE = __import__("re").compile(
     r"(?i)(\*runs?\b|\bgive me a (?:sec|second|moment|minute)\b|\bik minute\b|\bmain (?:script|check|container|plex).{0,25}(?:run|check|restart|vekh|dekh)\b|\bchecking (?:now|plex|homelab|docker|that)\b|\blet me check\b|\bhold on\b.{0,25}\bcheck\b|\bmain dekh ke dassdi\b|\bmain vekh ke dassdi\b)",
 )
 
+_FALSE_INCAPACITY_RE = __import__("re").compile(
+    r"(?i)(direct cli access missing|cli access nahi|terminal commands? run.{0,25}nahi|docker/ssh commands? execute nahi|terminal te jaake|menu dass keda error|direct homelab container da access nahi)",
+)
+
 _PRIVILEGED_SHELL_TOOLS = frozenset({
     "homelab_shell_exec",
     "kiratspc_run_powershell",
@@ -535,19 +539,35 @@ def run_agent_loop(
         content = (step_res.get("content") or "").strip()
 
         if not tool_calls:
-            if not tools_used and not bluff_retried and content and _BLUFF_STALL_RE.search(content):
-                bluff_retried = True
-                messages.append({"role": "assistant", "content": content})
-                messages.append({
-                    "role": "user",
-                    "content": (
-                        "[SYSTEM ANTI-BLUFF ENFORCEMENT]: You just stalled/bluffed without calling a tool. "
-                        "Do NOT say 'give me a sec' or 'running script now' — IMMEDIATELY invoke the real MCP tool "
-                        "(e.g. homelab_docker_ps, homelab_docker_restart, homelab_docker_logs, homelab_find_media, homelab_shell_exec) "
-                        "right now in this turn, or state honestly if no tool can do it."
-                    ),
-                })
-                continue
+            if not tools_used and not bluff_retried and content:
+                active_names = {t.get("name") for t in active_tools}
+                has_homelab_tools = bool(active_names.intersection({"homelab_docker_logs", "homelab_shell_exec"}))
+                if has_homelab_tools and _FALSE_INCAPACITY_RE.search(content):
+                    bluff_retried = True
+                    messages.append({"role": "assistant", "content": content})
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "[SYSTEM TOOL CORRECTION]: You DO have live homelab tools right now "
+                            "(homelab_docker_logs, homelab_find_media, homelab_rename_media, "
+                            "homelab_docker_restart, homelab_shell_exec, homelab_adb_devices). "
+                            "Ignore any older chat history saying CLI was missing — IMMEDIATELY call the appropriate real tool now."
+                        ),
+                    })
+                    continue
+                if _BLUFF_STALL_RE.search(content):
+                    bluff_retried = True
+                    messages.append({"role": "assistant", "content": content})
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "[SYSTEM ANTI-BLUFF ENFORCEMENT]: You just stalled/bluffed without calling a tool. "
+                            "Do NOT say 'give me a sec' or 'running script now' — IMMEDIATELY invoke the real MCP tool "
+                            "(e.g. homelab_docker_ps, homelab_docker_restart, homelab_docker_logs, homelab_find_media, homelab_shell_exec) "
+                            "right now in this turn, or state honestly if no tool can do it."
+                        ),
+                    })
+                    continue
             out_final: dict[str, Any] = {
                 "ok": True,
                 "cancelled": False,

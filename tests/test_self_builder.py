@@ -412,6 +412,49 @@ class TestSelfBuilder(unittest.TestCase):
             self.assertTrue(res["ok"])
             mock_call.assert_called_once_with("find_media", {"query": "Legend"}, conn=self.conn)
 
+    def test_casual_fast_path_restricted_and_false_incapacity_retry(self) -> None:
+        import inference_router
+
+        # Short Punjabi/task follow-ups must NEVER bypass agent_loop
+        self.assertFalse(inference_router.is_casual_fast_path("root cause identify krke fix kr"))
+        self.assertFalse(inference_router.is_casual_fast_path("hun kr skdi aa?"))
+        self.assertFalse(inference_router.is_casual_fast_path("check plex logs"))
+        # Pure greetings still use fast path
+        self.assertTrue(inference_router.is_casual_fast_path("hi"))
+        self.assertTrue(inference_router.is_casual_fast_path("sat sri akal"))
+
+        # False-incapacity excuse triggers SYSTEM TOOL CORRECTION retry
+        calls = {"n": 0}
+
+        def fake_llm(messages, system_prompt, tools, api_keys, provider_order):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {
+                    "content": "Direct CLI access missing, tu terminal te jaake aap run kar de.",
+                    "tool_calls": [],
+                    "provider": "gemini",
+                    "model": "gemini-2.5-flash",
+                }
+            self.assertIn("SYSTEM TOOL CORRECTION", messages[-1]["content"])
+            return {
+                "content": "Checked live logs via homelab_docker_logs.",
+                "tool_calls": [],
+                "provider": "gemini",
+                "model": "gemini-2.5-flash",
+            }
+
+        res = agent_loop.run_agent_loop(
+            self.conn,
+            message="root cause identify krke fix kr",
+            history=[],
+            system_prompt="You are SIMMU.",
+            api_keys={"gemini": "fake"},
+            llm_caller=fake_llm,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(calls["n"], 2)
+        self.assertIn("Checked live logs", res["response"])
+
 
 if __name__ == "__main__":
     unittest.main()
