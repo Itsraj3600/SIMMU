@@ -1602,10 +1602,110 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _send_public_html(self, html: str, head_only: bool = False):
+        data = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=300")
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(data)
+
+    def _public_page_html(self, path: str) -> str | None:
+        base_style = (
+            "body{margin:0;background:#090b10;color:#e5e7eb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;line-height:1.65}"
+            ".wrap{max-width:760px;margin:0 auto;padding:48px 24px}"
+            "h1{color:#fff;font-size:2rem;margin:0 0 12px}h2{color:#93c5fd;font-size:1.2rem;margin:28px 0 8px}"
+            "p,li{color:#cbd5e1}a{color:#60a5fa;text-decoration:none}a:hover{text-decoration:underline}"
+            ".card{background:#111520;border:1px solid #1f2937;border-radius:14px;padding:24px;margin-top:20px}"
+            ".nav{margin-top:28px;display:flex;gap:20px;font-size:.95rem;border-top:1px solid #1f2937;padding-top:18px}"
+        )
+        if path == "/":
+            return (
+                f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                f"<title>Simmu — Personal AI Assistant</title><style>{base_style}</style></head><body>"
+                "<div class='wrap'><h1>Simmu</h1>"
+                "<p><strong>Simmu</strong> is a personal AI assistant and productivity companion built for managing "
+                "daily schedules, email, files, notes, reminders, and connected smart devices across mobile and desktop.</p>"
+                "<div class='card'><h2>Core Capabilities</h2><ul>"
+                "<li><strong>Schedule &amp; Email Management:</strong> Read, draft, and organize Gmail messages and Google Calendar events on user request.</li>"
+                "<li><strong>Files &amp; Notes:</strong> Search Google Drive, local notes, and self-hosted document archives.</li>"
+                "<li><strong>Smart Device Companion:</strong> Voice and text assistant with explicit user approval for sensitive actions.</li>"
+                "</ul></div>"
+                "<div class='nav'><a href='/privacy'>Privacy Policy</a><a href='/terms'>Terms of Service</a></div>"
+                "</div></body></html>"
+            )
+        if path == "/privacy":
+            return (
+                f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                f"<title>Privacy Policy — Simmu</title><style>{base_style}</style></head><body>"
+                "<div class='wrap'><h1>Privacy Policy for Simmu</h1>"
+                "<p>Effective Date: December 26, 2026</p>"
+                "<div class='card'>"
+                "<h2>1. Google Workspace Data Accessed</h2>"
+                "<p>When you explicitly connect your Google account to Simmu via Google OAuth, Simmu may access "
+                "Google Workspace data (including Gmail, Google Calendar, Google Drive, Google Contacts, Google Tasks, "
+                "YouTube, Google Docs, and Google Sheets) strictly to perform actions you directly request.</p>"
+                "<h2>2. Storage &amp; No Third-Party Sharing</h2>"
+                "<p>All OAuth tokens, conversation history, and cached preferences are stored privately on the owner's "
+                "self-hosted server (<code>simmu.kirxt.xyz</code>). Simmu never sells, rents, or shares your Google user "
+                "data with third parties, advertisers, or data brokers, and never uses Google Workspace data to train "
+                "generalized AI or ML models.</p>"
+                "<h2>3. Google API Services User Data Policy (Limited Use)</h2>"
+                "<p>Simmu's use and transfer of information received from Google APIs strictly adheres to the "
+                "<a href='https://developers.google.com/terms/api-services-user-data-policy'>Google API Services User Data Policy</a>, "
+                "including the Limited Use requirements.</p>"
+                "<h2>4. Revoking Access &amp; Data Deletion</h2>"
+                "<p>You may disconnect your Google account at any time inside Simmu or via "
+                "<a href='https://myaccount.google.com/permissions'>Google Account Permissions</a>. "
+                "To request complete deletion of stored data, contact <a href='mailto:itsraj3600@gmail.com'>itsraj3600@gmail.com</a>.</p>"
+                "</div>"
+                "<div class='nav'><a href='/'>Home</a><a href='/terms'>Terms of Service</a></div>"
+                "</div></body></html>"
+            )
+        if path == "/terms":
+            return (
+                f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+                f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                f"<title>Terms of Service — Simmu</title><style>{base_style}</style></head><body>"
+                "<div class='wrap'><h1>Terms of Service for Simmu</h1>"
+                "<p>Effective Date: December 26, 2026</p>"
+                "<div class='card'>"
+                "<h2>1. Use of Service</h2>"
+                "<p>Simmu is a private, personal AI assistant and productivity utility operated by its owner. "
+                "Access to API endpoints and connected accounts is restricted to authorized devices.</p>"
+                "<h2>2. Connected Accounts &amp; Permissions</h2>"
+                "<p>Connecting external services such as Google Workspace is entirely optional and revocable at any time. "
+                "Actions that send messages, modify files, or change system state are governed by user-configured permission levels.</p>"
+                "<h2>3. Disclaimer</h2>"
+                "<p>Simmu is provided &ldquo;as is&rdquo; without warranties of any kind. For questions or support, "
+                "contact <a href='mailto:itsraj3600@gmail.com'>itsraj3600@gmail.com</a>.</p>"
+                "</div>"
+                "<div class='nav'><a href='/'>Home</a><a href='/privacy'>Privacy Policy</a></div>"
+                "</div></body></html>"
+            )
+        return None
+
+    def do_HEAD(self):
+        path = urlsplit(self.path).path
+        html = self._public_page_html(path)
+        if html is not None:
+            self._send_public_html(html, head_only=True)
+            return
+        self.send_response(404)
+        self.end_headers()
+
     def do_GET(self):
         parsed = urlsplit(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
+        public_html = self._public_page_html(path)
+        if public_html is not None:
+            self._send_public_html(public_html)
+            return
         if path == "/health":
             available = configured_providers()
             local_status = oneplus_local_health()
