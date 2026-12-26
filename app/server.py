@@ -3958,7 +3958,7 @@ class Handler(BaseHTTPRequestHandler):
                             conn.commit()
                         finally:
                             conn.close()
-                    steps_done = wajo_fo_mcp.finish_progress(request_id)
+                    steps_done = (routed.get("steps") if isinstance(routed, dict) and routed.get("steps") else None) or wajo_fo_mcp.finish_progress(request_id)
                     answer = (
                         f"Kirat, **{target_label}** is still working on this task (Job `#{job_id[:8]}`) — "
                         "I'll send the result straight here in chat as soon as it finishes!"
@@ -4001,7 +4001,7 @@ class Handler(BaseHTTPRequestHandler):
                         )
                     finally:
                         conn.close()
-                steps_done = wajo_fo_mcp.finish_progress(request_id)
+                steps_done = (routed.get("steps") if isinstance(routed, dict) and routed.get("steps") else None) or wajo_fo_mcp.finish_progress(request_id)
                 answer = (
                     f"ਕਿਰਤ, ਇਹ important/high-impact ਕੰਮ **{target_label}** ਤੇ ਜਾਣਾ ({risk_reason.replace('_', ' ')}), "
                     "ਸੋ ਇੱਕ ਵਾਰ ਹੇਠਾਂ check ਕਰਕੇ **Confirm & Dispatch** ਦਬਾ ਦੇ — ਫੇਰ ਮੈਂ ਨਾਲ ਦੀ ਨਾਲ ਚਲਾ ਦਿੰਦੀ ਆਂ!"
@@ -4037,7 +4037,7 @@ class Handler(BaseHTTPRequestHandler):
                 answer = "ਠੀਕ ਐ ਕਿਰਤ, Away mode ON ਕਰ ਦਿੱਤਾ। ਹੁਣ ਬਾਹਰ ਹੁੰਦਿਆਂ call requests Wajo Fo ਰਾਹੀਂ ਜਾਣਗੀਆਂ।"
             save_message(conversation_id, "user", message.strip(), None, source_device=chat_source_device)
             save_message(conversation_id, "assistant", answer, "simmu-presence", source_device=chat_source_device)
-            steps_done = wajo_fo_mcp.finish_progress(request_id)
+            steps_done = (routed.get("steps") if isinstance(routed, dict) and routed.get("steps") else None) or wajo_fo_mcp.finish_progress(request_id)
             self.send_json(200, {
                 "conversation_id": conversation_id,
                 "provider": "simmu-presence",
@@ -4109,7 +4109,7 @@ class Handler(BaseHTTPRequestHandler):
         natural_call = simmu_power_suite.extract_natural_call_target(message.strip()) if _explicit_wajo_fo else None
 
         if _explicit_wajo_fo and natural_call and not natural_call.get("explicit_fo") and not natural_call.get("explicit_home"):
-            steps_done = wajo_fo_mcp.finish_progress(request_id)
+            steps_done = (routed.get("steps") if isinstance(routed, dict) and routed.get("steps") else None) or wajo_fo_mcp.finish_progress(request_id)
             answer = (
                 f"ਕਿਰਤ, {natural_call['display']} ਨੂੰ call ਕਿੱਥੋਂ ਲਾਵਾਂ — "
                 "ਤੇਰੇ **S24 dialer (Home mode)** ਤੋਂ ਜਾਂ **Wajo Fo** ਤੋਂ?"
@@ -4154,7 +4154,7 @@ class Handler(BaseHTTPRequestHandler):
                 command="phone.call",
                 args=sdcp_args,
             )
-            steps_done = wajo_fo_mcp.finish_progress(request_id)
+            steps_done = (routed.get("steps") if isinstance(routed, dict) and routed.get("steps") else None) or wajo_fo_mcp.finish_progress(request_id)
             if sdcp_status in (200, 201):
                 if pc_bridge_active:
                     answer = f"ਹਾਂਜੀੀੀ ਕਿਰਤ, KiratsPC Bluetooth HFP + ਤੇਰੇ S24 Rogers SIM ਰਾਹੀਂ {natural_call['display']} ਨੂੰ call ਲਾ ਰਹੀ ਆਂ — ਹੁਣ ਉਹ ਮੇਰੀ ਆਵਾਜ਼ ਸਿੱਧੀ ਸੁਣ ਸਕਣਗੇ!"
@@ -4270,7 +4270,7 @@ class Handler(BaseHTTPRequestHandler):
                         finally:
                             conn.close()
                     tools_used = list(tools_used) + ["wajo_fo_draft"]
-                    steps_done = wajo_fo_mcp.finish_progress(request_id)
+                    steps_done = (routed.get("steps") if isinstance(routed, dict) and routed.get("steps") else None) or wajo_fo_mcp.finish_progress(request_id)
                     answer = (
                         f"I drafted this email for {draft_obj['recipient'] or 'your recipient'}. "
                         "Choose your mailbox below, edit if needed, and tap Confirm & Send."
@@ -4339,7 +4339,7 @@ class Handler(BaseHTTPRequestHandler):
                         finally:
                             conn.close()
                     tools_used = list(tools_used) + ["wajo_fo_call_script"]
-                    steps_done = wajo_fo_mcp.finish_progress(request_id)
+                    steps_done = (routed.get("steps") if isinstance(routed, dict) and routed.get("steps") else None) or wajo_fo_mcp.finish_progress(request_id)
                     answer = (
                         f"I prepared a natural {call_obj['language']} call script for {call_obj['recipient'] or 'your call'}. "
                         "Review the language & script below and tap Confirm & Call — I'll show live call progress and fetch the recording + transcript right after."
@@ -4624,11 +4624,23 @@ class Handler(BaseHTTPRequestHandler):
                             })
                             return
                         if _agent_res.get("ok") and _agent_res.get("response"):
+                            _inline_steps = [
+                                {
+                                    "title": str(tr.get("tool") or "tool"),
+                                    "tool_name": str(tr.get("tool") or ""),
+                                    "tier": str(tr.get("tier") or "autonomous"),
+                                    "status": "done" if tr.get("ok") else "failed",
+                                    "latency_ms": int(tr.get("latency_ms") or 0),
+                                }
+                                for tr in (_agent_res.get("tool_results") or [])
+                                if isinstance(tr, dict)
+                            ]
                             routed = {
                                 "provider": f"{_agent_res.get('provider', 'groq')}:{_agent_res.get('model', 'agent-loop')}",
                                 "answer": _agent_res["response"],
                                 "fallback_used": False,
                                 "route": "simmu_agent_loop",
+                                "steps": _inline_steps,
                             }
                     except Exception:
                         routed = None
@@ -4659,7 +4671,7 @@ class Handler(BaseHTTPRequestHandler):
             fallback_used = routed["fallback_used"]
             route = routed["route"]
             model = LOCAL_LLM_MODEL if provider == LOCAL_LLM_PROVIDER else PROVIDERS.get(provider, {}).get("model", provider)
-        steps_done = wajo_fo_mcp.finish_progress(request_id)
+        steps_done = (routed.get("steps") if isinstance(routed, dict) and routed.get("steps") else None) or wajo_fo_mcp.finish_progress(request_id)
         save_message(conversation_id, "user", message.strip(), None, source_device=chat_source_device)
         save_message(conversation_id, "assistant", answer, provider, source_device=chat_source_device)
         self.send_json(200, {

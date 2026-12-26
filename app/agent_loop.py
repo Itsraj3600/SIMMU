@@ -40,6 +40,10 @@ SELF_BUILDER_SYSTEM_DIRECTIVE = (
     "6. PURE THETH ROMAN PUNJABI (ZERO HINDI BLEED): When replying in Roman Punjabi, use 100% authentic Punjabi vocabulary and feminine Punjabi grammar (`mainu`, `tu theek keh reha ae`, `ik taan`, `hor dass`, `oh`, `kehre`, `taan nahi`, `kyonki`, `kar dindi aan`, `vekh ke dassdi aan`). NEVER use Hindi words/endings (`mujhe`, `ek toh`, `keh raha hai`, `hota hai`, `woh`, `aur bata`, `kaunse`, `toh nahi`, `kyunki`). When Kirat writes pure English, reply in crisp English."
 )
 
+_BLUFF_STALL_RE = __import__("re").compile(
+    r"(?i)(\*runs?\b|\bgive me a (?:sec|second|moment|minute)\b|\bik minute\b|\bmain (?:script|check|container|plex).{0,25}(?:run|check|restart|vekh|dekh)\b|\bchecking (?:now|plex|homelab|docker|that)\b|\blet me check\b|\bhold on\b.{0,25}\bcheck\b|\bmain dekh ke dassdi\b|\bmain vekh ke dassdi\b)",
+)
+
 _PRIVILEGED_SHELL_TOOLS = frozenset({
     "homelab_shell_exec",
     "kiratspc_run_powershell",
@@ -498,6 +502,7 @@ def run_agent_loop(
     tool_results: list[dict[str, Any]] = list(initial_tool_results or [])
     auto_pending_confirmation: dict[str, Any] | None = None
     live_job_id: str = ""
+    bluff_retried = False
     last_provider = order[0] if order else "groq"
     last_model = ""
 
@@ -530,6 +535,19 @@ def run_agent_loop(
         content = (step_res.get("content") or "").strip()
 
         if not tool_calls:
+            if not tools_used and not bluff_retried and content and _BLUFF_STALL_RE.search(content):
+                bluff_retried = True
+                messages.append({"role": "assistant", "content": content})
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "[SYSTEM ANTI-BLUFF ENFORCEMENT]: You just stalled/bluffed without calling a tool. "
+                        "Do NOT say 'give me a sec' or 'running script now' — IMMEDIATELY invoke the real MCP tool "
+                        "(e.g. homelab_docker_ps, homelab_docker_restart, homelab_docker_logs, homelab_find_media, homelab_shell_exec) "
+                        "right now in this turn, or state honestly if no tool can do it."
+                    ),
+                })
+                continue
             out_final: dict[str, Any] = {
                 "ok": True,
                 "cancelled": False,
