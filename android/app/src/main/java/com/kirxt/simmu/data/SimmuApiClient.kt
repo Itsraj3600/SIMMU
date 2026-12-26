@@ -59,6 +59,15 @@ data class PendingFoAction(
     val summary: String
 )
 
+data class SimmuTaskNotification(
+    val id: String,
+    val title: String,
+    val body: String,
+    val conversationId: String,
+    val category: String,
+    val createdAt: String
+)
+
 data class WajoFoStatus(
     val connected: Boolean,
     val toolCount: Int,
@@ -1147,6 +1156,86 @@ object SimmuApiClient {
             val body = readBody(conn, status)
             if (status !in 200..299) throw IOException(errorMessage(body, status))
             return true
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun getUnseenNotifications(token: String): List<SimmuTaskNotification> {
+        val conn = openConnection("/api/notifications/unseen", "GET", token)
+        try {
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) return emptyList()
+            val arr = JSONObject(body).optJSONArray("items") ?: JSONArray()
+            val out = mutableListOf<SimmuTaskNotification>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").trim()
+                if (id.isBlank()) continue
+                out.add(
+                    SimmuTaskNotification(
+                        id = id,
+                        title = obj.optString("title", "Simmu Update"),
+                        body = obj.optString("body", ""),
+                        conversationId = obj.optString("conversation_id", ""),
+                        category = obj.optString("category", "task_complete"),
+                        createdAt = obj.optString("created_at", "")
+                    )
+                )
+            }
+            return out
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun markNotificationsSeen(
+        token: String,
+        ids: List<String>? = null,
+        conversationId: String? = null
+    ): Int {
+        val payload = JSONObject()
+        if (!ids.isNullOrEmpty()) {
+            val arr = JSONArray()
+            ids.forEach { arr.put(it) }
+            payload.put("ids", arr)
+        }
+        if (!conversationId.isNullOrBlank()) {
+            payload.put("conversation_id", conversationId)
+        }
+        val conn = openConnection("/api/notifications/seen", "POST", token)
+        try {
+            conn.doOutput = true
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) return 0
+            return JSONObject(body).optInt("updated", 0)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun getConversationMessages(token: String, conversationId: String): List<ChatLine> {
+        val encoded = java.net.URLEncoder.encode(conversationId, "UTF-8")
+        val conn = openConnection("/v1/conversations/$encoded", "GET", token)
+        try {
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) return emptyList()
+            val arr = JSONObject(body).optJSONArray("messages") ?: JSONArray()
+            val out = mutableListOf<ChatLine>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val role = obj.optString("role", "")
+                val content = obj.optString("content", "")
+                if (content.isBlank()) continue
+                val speaker = if (role == "user") "You" else "Simmu"
+                val meta = obj.optString("provider", "").takeIf { role != "user" && it.isNotBlank() } ?: ""
+                out.add(ChatLine(speaker, content, meta))
+            }
+            return out
         } finally {
             conn.disconnect()
         }

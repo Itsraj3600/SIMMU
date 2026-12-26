@@ -41,7 +41,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.material.icons.rounded.Edit
@@ -202,8 +207,23 @@ import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import java.util.UUID
 
+object SimmuAppVisibility {
+    @Volatile
+    var isForeground: Boolean = false
+
+    @Volatile
+    var activeConversationId: String? = null
+}
+
+private data class OpenConversationRequest(
+    val conversationId: String,
+    val alertId: String?,
+    val nonce: Long = System.nanoTime()
+)
+
 class MainActivity : ComponentActivity() {
     private val launchLiveTrigger = mutableStateOf(0)
+    private val openConversationRequest = mutableStateOf<OpenConversationRequest?>(null)
     private var offlineEngineRef: com.kirxt.simmu.offline.OfflineLlamaEngine? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -212,11 +232,17 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_START_LIVE_VOICE, false) == true) {
             launchLiveTrigger.value++
         }
+        handleOpenConversationIntent(intent)
         SimmuThemeState.load(applicationContext)
         offlineEngineRef = com.kirxt.simmu.offline.OfflineLlamaEngine.getInstance(applicationContext)
         setContent {
             MaterialTheme(colorScheme = SimmuThemeState.colorScheme(), typography = SimmuTypography) {
-                SimmuHome(TokenStore(applicationContext), launchLiveTrigger.value)
+                SimmuHome(
+                    tokenStore = TokenStore(applicationContext),
+                    liveWakeTrigger = launchLiveTrigger.value,
+                    openConversationRequest = openConversationRequest.value,
+                    onConsumeOpenConversation = { openConversationRequest.value = null }
+                )
             }
         }
     }
@@ -228,6 +254,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        SimmuAppVisibility.isForeground = true
         val prefs = getSharedPreferences(com.kirxt.simmu.voice.WakeWordService.PREFS, MODE_PRIVATE)
         val enabled = prefs.getBoolean(com.kirxt.simmu.voice.WakeWordService.KEY_WAKE_ENABLED, true)
         if (enabled && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
@@ -242,16 +269,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        SimmuAppVisibility.isForeground = false
+        super.onPause()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(EXTRA_START_LIVE_VOICE, false)) {
             launchLiveTrigger.value++
         }
+        handleOpenConversationIntent(intent)
+    }
+
+    private fun handleOpenConversationIntent(intent: Intent?) {
+        val convId = intent?.getStringExtra(EXTRA_OPEN_CONVERSATION_ID)?.trim().orEmpty()
+        if (convId.isNotBlank()) {
+            val alertId = intent?.getStringExtra(EXTRA_OPEN_ALERT_ID)?.trim()?.takeIf { it.isNotBlank() }
+            openConversationRequest.value = OpenConversationRequest(convId, alertId)
+        }
     }
 
     companion object {
         const val EXTRA_START_LIVE_VOICE = "start_live_voice"
+        const val EXTRA_OPEN_CONVERSATION_ID = "open_conversation_id"
+        const val EXTRA_OPEN_ALERT_ID = "open_alert_id"
     }
 }
 
@@ -268,7 +311,12 @@ private enum class SimmuScreen(val title: String) {
 }
 
 @Composable
-private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
+private fun SimmuHome(
+    tokenStore: TokenStore,
+    liveWakeTrigger: Int = 0,
+    openConversationRequest: OpenConversationRequest? = null,
+    onConsumeOpenConversation: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -409,6 +457,56 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
     var tavilyBusy by remember { mutableStateOf(false) }
     var tavilyError by remember { mutableStateOf<String?>(null) }
     var screen by remember { mutableStateOf(SimmuScreen.Chat) }
+
+    LaunchedEffect(activeServerConversationId) {
+        SimmuAppVisibility.activeConversationId = activeServerConversationId
+        val convId = activeServerConversationId?.trim().orEmpty()
+        val tok = tokenStore.getToken().orEmpty()
+        if (convId.isNotBlank() && tok.isNotBlank() && SimmuAppVisibility.isForeground) {
+            withContext(Dispatchers.IO) {
+                runCatching { SimmuApiClient.markNotificationsSeen(tok, conversationId = convId) }
+            }
+        }
+    }
+
+    LaunchedEffect(openConversationRequest) {
+        val req = openConversationRequest ?: return@LaunchedEffect
+        screen = SimmuScreen.Chat
+        val targetConvId = req.conversationId
+        val existing = sessions.firstOrNull { it.serverConversationId == targetConvId }
+        if (existing != null) {
+            openSession(existing)
+        } else {
+            persistActiveSession()
+            activeSessionId = UUID.randomUUID().toString()
+            activeServerConversationId = targetConvId
+            tokenStore.saveConversationId(targetConvId)
+            messages.clear()
+            pendingPhoneAction = null
+        }
+        SimmuAppVisibility.activeConversationId = targetConvId
+        val tok = tokenStore.getToken().orEmpty()
+        if (tok.isNotBlank()) {
+            val remoteMessages = withContext(Dispatchers.IO) {
+                runCatching { SimmuApiClient.getConversationMessages(tok, targetConvId) }.getOrDefault(emptyList())
+            }
+            if (remoteMessages.isNotEmpty()) {
+                messages.clear()
+                messages.addAll(remoteMessages)
+                persistActiveSession(targetConvId)
+            }
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    SimmuApiClient.markNotificationsSeen(
+                        tok,
+                        ids = req.alertId?.let { listOf(it) },
+                        conversationId = targetConvId
+                    )
+                }
+            }
+        }
+        onConsumeOpenConversation()
+    }
     var wakeWordEnabled by remember {
         mutableStateOf(
             context.getSharedPreferences("simmu_voice", Context.MODE_PRIVATE)
@@ -1664,7 +1762,7 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                     Spacer(Modifier.height(6.dp))
                                     SelectionContainer {
                                         Text(
-                                            line.text,
+                                            text = remember(line.text) { formatInlineMarkdown(line.text) },
                                             color = SimmuColors.TextPrimary,
                                             fontSize = 15.5.sp,
                                             lineHeight = 24.sp
@@ -1799,20 +1897,41 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                 item {
                                     GuardedConfirmationCard(
                                         toolName = foAct.title.ifBlank { foAct.kind },
-                                        argsSummary = foAct.summary.ifBlank { foAct.body },
-                                        riskReason = "This tool performs an external or mutating action and requires your approval.",
+                                        argsSummary = foAct.body,
+                                        riskReason = foAct.summary.ifBlank { "Requires your approval before running." },
                                         onApprove = {
                                             val tok = tokenStore.getToken().orEmpty()
                                             scope.launch {
+                                                var nextPending: com.kirxt.simmu.data.PendingFoAction? = null
                                                 try {
-                                                    withContext(Dispatchers.IO) {
+                                                    val res = withContext(Dispatchers.IO) {
                                                         SimmuApiClient.confirmAgentAction(tok, foAct.actionId, true)
                                                     }
-                                                    appendMessage(ChatLine("Simmu", "Approved and executed: ${foAct.title}", "Guarded · Executed"))
+                                                    val reply = res.optString("response").ifBlank {
+                                                        res.optString("agent_response").ifBlank {
+                                                            res.optJSONObject("result")?.toString() ?: "Executed ${foAct.title}"
+                                                        }
+                                                    }
+                                                    appendMessage(ChatLine("Simmu", reply, "Guarded · Executed"))
+                                                    if (res.optBoolean("paused") && res.has("pending_confirmation")) {
+                                                        val pc = res.optJSONObject("pending_confirmation")
+                                                        if (pc != null) {
+                                                            nextPending = com.kirxt.simmu.data.PendingFoAction(
+                                                                actionId = pc.optString("action_id", ""),
+                                                                kind = pc.optString("kind", "guarded_tool"),
+                                                                title = pc.optString("title", "Confirm action"),
+                                                                mailbox = pc.optString("mailbox", ""),
+                                                                recipient = pc.optString("recipient", ""),
+                                                                subject = pc.optString("subject", ""),
+                                                                body = pc.optString("body", ""),
+                                                                summary = pc.optString("summary", "")
+                                                            )
+                                                        }
+                                                    }
                                                 } catch (e: Throwable) {
                                                     appendMessage(ChatLine("Simmu", "Failed to execute guarded action: ${e.message}", "Error"))
                                                 } finally {
-                                                    pendingFoAction = null
+                                                    pendingFoAction = nextPending
                                                 }
                                             }
                                         },
@@ -2739,5 +2858,34 @@ private fun OneUiToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange
         )
+    }
+}
+
+private fun formatInlineMarkdown(input: String): AnnotatedString = buildAnnotatedString {
+    val tokenRegex = Regex("""\*\*(.+?)\*\*|`([^`]+)`""")
+    var lastIndex = 0
+    for (match in tokenRegex.findAll(input)) {
+        if (match.range.first > lastIndex) {
+            append(input.substring(lastIndex, match.range.first))
+        }
+        val boldGroup = match.groups[1]?.value
+        val codeGroup = match.groups[2]?.value
+        when {
+            boldGroup != null -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                append(boldGroup)
+            }
+            codeGroup != null -> withStyle(
+                SpanStyle(
+                    fontFamily = FontFamily.Monospace,
+                    background = Color(0x22FFFFFF)
+                )
+            ) {
+                append(" $codeGroup ")
+            }
+        }
+        lastIndex = match.range.last + 1
+    }
+    if (lastIndex < input.length) {
+        append(input.substring(lastIndex))
     }
 }
