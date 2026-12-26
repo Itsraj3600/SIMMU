@@ -199,18 +199,23 @@ def _gmail_imap_smtp_execute(
     return {"ok": False, "error": f"Unsupported Gmail IMAP/SMTP action: {action}"}
 
 
+def _get_google_token(conn: sqlite3.Connection, legacy_key: str, legacy_env: str = "") -> str:
+    try:
+        import oauth_manager
+        tok = oauth_manager.get_access_token(conn, "google")
+        if tok:
+            return tok
+    except Exception:
+        pass
+    return _get_secret(conn, legacy_key, legacy_env)
+
+
 def gmail_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) -> dict[str, Any]:
     try:
         import wajo_fo_mcp
     except ImportError:
         wajo_fo_mcp = None
-    token = _get_secret(conn, "gmail_oauth_token", "GMAIL_OAUTH_TOKEN")
-    if not token:
-        try:
-            import oauth_manager
-            token = oauth_manager.get_access_token(conn, "google")
-        except Exception:
-            token = ""
+    token = _get_google_token(conn, "gmail_oauth_token", "GMAIL_OAUTH_TOKEN")
     if wajo_fo_mcp and hasattr(wajo_fo_mcp, "call_tool"):
         try:
             return {"ok": True, "result": wajo_fo_mcp.call_tool(f"gmail_{action}", args)}
@@ -255,7 +260,7 @@ def gmail_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) -
 # 2. Google Calendar (Calendar API v3)
 # ---------------------------------------------------------------------------
 def calendar_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) -> dict[str, Any]:
-    token = _get_secret(conn, "google_calendar_oauth_token", "GOOGLE_CALENDAR_OAUTH_TOKEN")
+    token = _get_google_token(conn, "google_calendar_oauth_token", "GOOGLE_CALENDAR_OAUTH_TOKEN")
     if not token:
         return {"ok": False, "error": "Google Calendar OAuth2 token not configured."}
     headers = {"Authorization": f"Bearer {token}"}
@@ -305,7 +310,7 @@ def calendar_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]
 # 3. Google Contacts (People API)
 # ---------------------------------------------------------------------------
 def contacts_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) -> dict[str, Any]:
-    token = _get_secret(conn, "google_contacts_oauth_token", "GOOGLE_CONTACTS_OAUTH_TOKEN")
+    token = _get_google_token(conn, "google_contacts_oauth_token", "GOOGLE_CONTACTS_OAUTH_TOKEN")
     if not token:
         return {"ok": False, "error": "Google Contacts OAuth2 token not configured."}
     headers = {"Authorization": f"Bearer {token}"}
@@ -361,12 +366,40 @@ def tasks_notes_execute(conn: sqlite3.Connection, action: str, args: dict[str, A
         conn.commit()
         return {"ok": True, "id": note_id, "deleted": True}
     if action == "google_tasks_list":
-        token = _get_secret(conn, "google_tasks_oauth_token", "GOOGLE_TASKS_OAUTH_TOKEN")
+        token = _get_google_token(conn, "google_tasks_oauth_token", "GOOGLE_TASKS_OAUTH_TOKEN")
         if not token:
             return {"ok": False, "error": "Google Tasks OAuth token not configured."}
         return _http_json(
-            "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks",
+            "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks?maxResults=25",
             headers={"Authorization": f"Bearer {token}"},
+        )
+    if action == "google_tasks_create":
+        token = _get_google_token(conn, "google_tasks_oauth_token", "GOOGLE_TASKS_OAUTH_TOKEN")
+        if not token:
+            return {"ok": False, "error": "Google Tasks OAuth token not configured."}
+        body = {"title": str(args.get("title") or "Untitled Task")}
+        if args.get("notes"):
+            body["notes"] = str(args["notes"])
+        if args.get("due"):
+            body["due"] = str(args["due"])
+        return _http_json(
+            "https://tasks.googleapis.com/tasks/v1/lists/@default/tasks",
+            method="POST",
+            headers={"Authorization": f"Bearer {token}"},
+            body=body,
+        )
+    if action == "google_tasks_complete":
+        token = _get_google_token(conn, "google_tasks_oauth_token", "GOOGLE_TASKS_OAUTH_TOKEN")
+        if not token:
+            return {"ok": False, "error": "Google Tasks OAuth token not configured."}
+        tid = str(args.get("task_id") or "").strip()
+        if not tid:
+            return {"ok": False, "error": "task_id is required"}
+        return _http_json(
+            f"https://tasks.googleapis.com/tasks/v1/lists/@default/tasks/{tid}",
+            method="PATCH",
+            headers={"Authorization": f"Bearer {token}"},
+            body={"status": "completed"},
         )
     return {"ok": False, "error": f"Unsupported tasks_notes action: {action}"}
 

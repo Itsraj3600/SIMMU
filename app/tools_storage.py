@@ -75,7 +75,14 @@ def _http_json(
 # 1. Google Drive (Drive API v3)
 # ---------------------------------------------------------------------------
 def gdrive_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) -> dict[str, Any]:
-    token = _get_secret(conn, "google_drive_oauth_token", "GOOGLE_DRIVE_OAUTH_TOKEN")
+    token = ""
+    try:
+        import oauth_manager
+        token = oauth_manager.get_access_token(conn, "google")
+    except Exception:
+        token = ""
+    if not token:
+        token = _get_secret(conn, "google_drive_oauth_token", "GOOGLE_DRIVE_OAUTH_TOKEN")
     if not token:
         return {"ok": False, "error": "Google Drive OAuth2 token not configured."}
     headers = {"Authorization": f"Bearer {token}"}
@@ -102,7 +109,14 @@ def gdrive_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) 
 # 2. Microsoft OneDrive (Graph API)
 # ---------------------------------------------------------------------------
 def onedrive_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) -> dict[str, Any]:
-    token = _get_secret(conn, "onedrive_oauth_token", "ONEDRIVE_OAUTH_TOKEN")
+    token = ""
+    try:
+        import oauth_manager
+        token = oauth_manager.get_access_token(conn, "microsoft")
+    except Exception:
+        token = ""
+    if not token:
+        token = _get_secret(conn, "onedrive_oauth_token", "ONEDRIVE_OAUTH_TOKEN")
     if not token:
         return {"ok": False, "error": "Microsoft OneDrive OAuth2 token not configured."}
     headers = {"Authorization": f"Bearer {token}"}

@@ -34,15 +34,34 @@ class TestMcpRegistryAndPolicy(unittest.TestCase):
 
     def test_all_27_modules_present(self) -> None:
         modules = mcp_registry.list_modules(self.conn)
-        self.assertEqual(len(modules), 27)
+        self.assertEqual(len(modules), 28)
         ids = {m["id"] for m in modules}
         self.assertIn("gmail", ids)
         self.assertIn("composio", ids)
         self.assertIn("paperless_ngx", ids)
+        self.assertIn("nextcloud", ids)
         self.assertIn("web_search", ids)
         self.assertIn("weather", ids)
         self.assertIn("model_router", ids)
         self.assertIn("chromecast_tv", ids)
+
+    def test_google_tools_pick_up_oauth_manager_token(self) -> None:
+        from unittest.mock import patch
+        import oauth_manager
+        import tools_productivity
+        import tools_storage
+
+        oauth_manager.upsert_account(
+            self.conn, "google", "kirat@example.com", "Kirat", "tok_live_123", "ref_123", "openid", 9999999999.0
+        )
+        with patch.object(tools_productivity, "_http_json", return_value={"ok": True, "data": {}}) as mp_prod, \
+             patch.object(tools_storage, "_http_json", return_value={"ok": True, "data": {}}) as mp_stor:
+            self.assertTrue(tools_productivity.calendar_execute(self.conn, "list_events", {})["ok"])
+            self.assertTrue(tools_productivity.contacts_execute(self.conn, "search", {"query": "Kirat"})["ok"])
+            self.assertTrue(tools_productivity.tasks_notes_execute(self.conn, "google_tasks_list", {})["ok"])
+            self.assertTrue(tools_storage.gdrive_execute(self.conn, "list", {})["ok"])
+            self.assertEqual(mp_prod.call_count, 3)
+            self.assertEqual(mp_stor.call_count, 1)
 
     def test_toggle_updates_active_llm_tools(self) -> None:
         before = len(mcp_registry.get_active_llm_tools(self.conn))

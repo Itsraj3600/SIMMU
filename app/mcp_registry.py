@@ -102,6 +102,8 @@ MODULE_DEFINITIONS: list[dict[str, Any]] = [
             {"name": "notes_create", "description": "Create a local note or reminder", "tier": "autonomous"},
             {"name": "notes_complete", "description": "Mark a local note completed", "tier": "autonomous"},
             {"name": "notes_delete", "description": "Delete a local note", "tier": "autonomous"},
+            {"name": "google_tasks_list", "description": "List tasks from Google Tasks", "tier": "autonomous"},
+            {"name": "google_tasks_create", "description": "Create a task in Google Tasks", "tier": "autonomous"},
         ],
     },
     {
@@ -649,9 +651,38 @@ def health_check(conn: sqlite3.Connection, module_id: str) -> dict[str, Any]:
             ok = bool(res.get("ok"))
             detail = f"Shift math OK ({res.get('net_hours')}h)"
         elif module_id == "google_tasks_notes":
-            res = tools_productivity.tasks_notes_execute(conn, "list_notes", {"limit": 1})
-            ok = bool(res.get("ok"))
-            detail = f"SQLite notes ready ({len(res.get('notes', []))} sample)"
+            gtok = oauth_manager.get_access_token(conn, "google")
+            if gtok:
+                r = tools_productivity.tasks_notes_execute(conn, "google_tasks_list", {})
+                accts = oauth_manager.list_accounts(conn, "google")
+                email = accts[0]["email_or_handle"] if accts else "Google"
+                ok = bool(r.get("ok"))
+                detail = f"Google Tasks OK ({email}) + local SQLite notes" if ok else str(r.get("error"))
+            else:
+                res = tools_productivity.tasks_notes_execute(conn, "list_notes", {"limit": 1})
+                ok = bool(res.get("ok"))
+                detail = f"SQLite notes ready ({len(res.get('notes', []))} sample)"
+        elif module_id in ("gmail", "google_calendar", "google_contacts", "google_drive", "microsoft_onedrive"):
+            prov = OAUTH_PROVIDER_FOR_MODULE.get(module_id, "google")
+            tok = oauth_manager.get_access_token(conn, prov)
+            if tok:
+                accts = oauth_manager.list_accounts(conn, prov)
+                email = accts[0]["email_or_handle"] if accts else prov
+                ping_urls = {
+                    "gmail": "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+                    "google_calendar": "https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1",
+                    "google_contacts": "https://people.googleapis.com/v1/people/me/connections?personFields=names&pageSize=1",
+                    "google_drive": "https://www.googleapis.com/drive/v3/about?fields=user",
+                    "microsoft_onedrive": "https://graph.microsoft.com/v1.0/me/drive",
+                }
+                req = Request(ping_urls[module_id], headers={"Authorization": f"Bearer {tok}", "User-Agent": "SIMMU-Health/1.4"})
+                with urlopen(req, timeout=8) as resp:
+                    ok = 200 <= resp.status < 400
+                    detail = f"OK ({email}) HTTP {resp.status}"
+            else:
+                keys = mod.get("config_keys") or []
+                ok = False
+                detail = f"Needs auth/config: {', '.join(keys)}"
         elif module_id == "persistent_memory":
             ok = True
             detail = "SQLite FTS5 memory store ready"
@@ -756,6 +787,8 @@ TOOL_PARAM_SCHEMAS: dict[str, dict[str, Any]] = {
     "notes_create": {"type": "object", "properties": {"title": {"type": "string"}, "content": {"type": "string"}}, "required": ["title"]},
     "notes_complete": {"type": "object", "properties": {"note_id": {"type": "integer"}}, "required": ["note_id"]},
     "notes_delete": {"type": "object", "properties": {"note_id": {"type": "integer"}}, "required": ["note_id"]},
+    "google_tasks_list": {"type": "object", "properties": {}, "required": []},
+    "google_tasks_create": {"type": "object", "properties": {"title": {"type": "string"}, "notes": {"type": "string"}, "due": {"type": "string"}}, "required": ["title"]},
     "telegram_get_updates": {"type": "object", "properties": {"limit": {"type": "integer"}}, "required": []},
     "telegram_send_message": {"type": "object", "properties": {"text": {"type": "string"}, "chat_id": {"type": "string"}}, "required": ["text"]},
     "discord_send_alert": {"type": "object", "properties": {"content": {"type": "string"}, "title": {"type": "string"}}, "required": ["content"]},
@@ -878,6 +911,8 @@ def dispatch_tool(conn: sqlite3.Connection, tool_name: str, args: dict[str, Any]
     if tool_name.startswith("notes_"):
         action_map = {"notes_list": "list_notes", "notes_create": "create_note", "notes_complete": "complete_note", "notes_delete": "delete_note"}
         return tools_productivity.tasks_notes_execute(conn, action_map.get(tool_name, tool_name), args)
+    if tool_name in ("google_tasks_list", "google_tasks_create", "google_tasks_complete"):
+        return tools_productivity.tasks_notes_execute(conn, tool_name, args)
     if tool_name.startswith("telegram_"):
         return tools_productivity.telegram_execute(conn, tool_name.removeprefix("telegram_"), args)
     if tool_name == "discord_send_alert":
