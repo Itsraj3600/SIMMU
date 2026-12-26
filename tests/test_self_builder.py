@@ -189,6 +189,113 @@ class TestSelfBuilder(unittest.TestCase):
         self.assertIn("gemini-2.5-pro", called_urls[0])
         self.assertIn("gemini-2.5-flash", called_urls[1])
 
+    def test_effective_system_prompt_passed_to_llm_caller(self) -> None:
+        captured_system_prompts: list[str] = []
+
+        def fake_llm(messages, system_prompt, tools, api_keys, provider_order):
+            captured_system_prompts.append(system_prompt)
+            return {"content": "Planned!", "tool_calls": [], "provider": "gemini", "model": "gemini-2.5-pro"}
+
+        res = agent_loop.run_agent_loop(
+            self.conn,
+            message="Build a new widget",
+            history=[],
+            system_prompt="You are SIMMU.",
+            api_keys={"gemini": "fake"},
+            llm_caller=fake_llm,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(captured_system_prompts), 1)
+        self.assertIn("SIMMU SELF-BUILDER WORKFLOW", captured_system_prompts[0])
+        self.assertIn("self_plan_feature", captured_system_prompts[0])
+
+    def test_code_sandbox_run_hidden_when_unconfigured(self) -> None:
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CODE_SANDBOX_URL", None)
+            tools = mcp_registry.get_active_llm_tools(self.conn)
+            names = {t["name"] for t in tools}
+            self.assertNotIn("code_sandbox_run", names)
+
+            # When explicitly configured via env var, it becomes visible
+            os.environ["CODE_SANDBOX_URL"] = "http://localhost:3200"
+            tools_cfg = mcp_registry.get_active_llm_tools(self.conn)
+            names_cfg = {t["name"] for t in tools_cfg}
+            self.assertIn("code_sandbox_run", names_cfg)
+            os.environ.pop("CODE_SANDBOX_URL", None)
+
+    def test_rich_guarded_confirmation_for_self_build(self) -> None:
+        plan_res = self_builder.self_plan_feature(
+            self.conn,
+            "Add background task notifications",
+            scope="fullstack",
+            conversation_id="conv_notif_1",
+            llm_architect=lambda *_: {
+                "title": "Background Task Notifications",
+                "summary_for_kirat": "Notifies Kirat when long tasks finish and jumps straight to the chat.",
+                "technical_spec": "Add /api/notifications/unseen in server.py and poll in SdcpHeartbeatService.kt.",
+                "test_plan": "Run unittest",
+            },
+        )
+        plan_id = plan_res["plan_id"]
+
+        def fake_llm(messages, system_prompt, tools, api_keys, provider_order):
+            return {
+                "content": "Ready to start building this feature.",
+                "tool_calls": [
+                    {"id": "tc_1", "name": "self_build_feature", "args": {"plan_id": plan_id}}
+                ],
+                "provider": "gemini",
+                "model": "gemini-2.5-pro",
+            }
+
+        res = agent_loop.run_agent_loop(
+            self.conn,
+            message="Go ahead and build it",
+            history=[],
+            system_prompt="You are SIMMU.",
+            api_keys={"gemini": "fake"},
+            conversation_id="conv_notif_1",
+            llm_caller=fake_llm,
+        )
+        self.assertTrue(res["paused"])
+        self.assertIn("What it will do", res["response"])
+        self.assertIn("Why / Advantage", res["response"])
+        self.assertIn("Risks / Safeguards", res["response"])
+        self.assertIn("Background Task Notifications", res["response"])
+        pc = res["pending_confirmation"]
+        self.assertIn("Background Task Notifications", pc["title"])
+        self.assertIn("Safeguards", pc["summary"])
+        self.assertIn("fullstack", pc["body"])
+
+    def test_unseen_task_notifications_and_conversation_linkage(self) -> None:
+        import proactive_engine
+
+        proactive_engine.initialize(self.conn)
+        antigravity_orchestrator.init_db(self.conn)
+        job = antigravity_orchestrator.create_job(
+            self.conn,
+            title="Deploy SIMMU v1.3.6",
+            prompt="Deploy backend and Android",
+            target="homelab",
+            conversation_id="conv_deploy_42",
+        )
+        completed = antigravity_orchestrator.complete_job(
+            self.conn, job["job_id"], True, "All tests passed and APK built."
+        )
+        self.assertIsNotNone(completed)
+        unseen = proactive_engine.list_unseen_notifications(self.conn, limit=10)
+        self.assertEqual(len(unseen), 1)
+        self.assertEqual(unseen[0]["conversation_id"], "conv_deploy_42")
+        self.assertEqual(unseen[0]["category"], "task_complete")
+        self.assertIn("Deploy SIMMU v1.3.6", unseen[0]["title"])
+
+        updated = proactive_engine.mark_notifications_seen(self.conn, conversation_id="conv_deploy_42")
+        self.assertEqual(updated, 1)
+        self.assertEqual(proactive_engine.list_unseen_notifications(self.conn, limit=10), [])
+
 
 if __name__ == "__main__":
     unittest.main()

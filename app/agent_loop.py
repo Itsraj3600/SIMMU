@@ -300,6 +300,84 @@ def _device_for_tool(tool_name: str) -> str:
     return "kirxt-homelab"
 
 
+def _build_guarded_confirmation(
+    conn: sqlite3.Connection,
+    tname: str,
+    targs: dict[str, Any],
+    gate_reason: str,
+    assistant_content: str = "",
+) -> tuple[str, str, str, str]:
+    """Build a human-readable guarded confirmation (response_text, title, summary, body)."""
+    safe_args = mcp_safety.redact_secrets(targs) if isinstance(targs, dict) else {}
+    reason_line = (gate_reason or f"Requires your approval before running {tname}.").strip()
+    why_text = (assistant_content or "").strip()
+
+    if tname == "self_build_feature":
+        plan_id = str(safe_args.get("plan_id") or "").strip()
+        plan_row = None
+        if plan_id:
+            try:
+                plan_row = conn.execute(
+                    "SELECT title, scope, summary_for_kirat, technical_spec FROM self_build_plans WHERE plan_id = ?",
+                    (plan_id,),
+                ).fetchone()
+            except Exception:
+                plan_row = None
+
+        plan_title = (plan_row[0] if plan_row and plan_row[0] else "").strip() or "SIMMU Self-Build Feature"
+        scope = (plan_row[1] if plan_row and plan_row[1] else str(safe_args.get("scope") or "auto")).strip()
+        plan_summary = (plan_row[2] if plan_row and plan_row[2] else "").strip()
+        tech_spec = (plan_row[3] if plan_row and plan_row[3] else str(safe_args.get("technical_spec") or "")).strip()
+
+        what_lines = [
+            f"Run **Self-Builder** for **{plan_title}** (scope: `{scope}`).",
+            "It will apply the planned code changes, run automated unit tests / build checks, and verify CI with self-heal if needed.",
+        ]
+        if tech_spec:
+            spec_preview = tech_spec[:320] + ("…" if len(tech_spec) > 320 else "")
+            what_lines.append(f"Affected files/services: {spec_preview}")
+
+        why_final = plan_summary or why_text or "Implements your requested SIMMU improvement end-to-end."
+        risks_final = (
+            "Side-effects: modifies repo files, commits/pushes changes, and may rebuild `simmu-api` Docker or tag an Android APK build. "
+            "Safeguards: automated test + CI self-heal gate before completion, with full git rollback if anything fails."
+        )
+        title = f"Self-Build: {plan_title}"
+        summary = risks_final
+        body = "\n".join(what_lines)
+        response_text = (
+            f"Kirat, please confirm before I start **{plan_title}**:\n\n"
+            f"- **What it will do:** {' '.join(what_lines)}\n"
+            f"- **Why / Advantage:** {why_final}\n"
+            f"- **Risks / Safeguards:** {risks_final}"
+        )
+        return response_text, title, summary, body
+
+    friendly_name = tname.replace("_", " ").title()
+    arg_parts = []
+    for k, v in safe_args.items():
+        v_str = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
+        if len(v_str) > 140:
+            v_str = v_str[:137] + "..."
+        arg_parts.append(f"`{k}` = `{v_str}`")
+    args_readable = ", ".join(arg_parts) if arg_parts else "no extra parameters"
+
+    what_text = f"Execute **{friendly_name}** (`{tname}`) with {args_readable}."
+    why_final = why_text or f"Completes your requested action using `{tname}`."
+    risks_final = f"{reason_line} Safeguard: paused for your explicit approval before any side-effect occurs."
+
+    title = friendly_name
+    summary = risks_final
+    body = f"Tool: {tname}\nParameters: {args_readable}"
+    response_text = (
+        f"Kirat, please confirm before I run **{friendly_name}**:\n\n"
+        f"- **What it will do:** {what_text}\n"
+        f"- **Why / Advantage:** {why_final}\n"
+        f"- **Risks / Safeguards:** {risks_final}"
+    )
+    return response_text, title, summary, body
+
+
 def run_agent_loop(
     conn: sqlite3.Connection,
     *,
@@ -309,6 +387,7 @@ def run_agent_loop(
     api_keys: dict[str, str],
     provider_order: list[str] | None = None,
     request_id: str = "",
+    conversation_id: str = "",
     progress_cb: Callable[[str, str], None] | None = None,
     llm_caller: Callable[..., dict[str, Any]] | None = None,
     tool_dispatcher: Callable[[sqlite3.Connection, str, dict[str, Any]], dict[str, Any]] | None = None,
@@ -363,7 +442,7 @@ def run_agent_loop(
 
         step_res = caller(
             messages=messages,
-            system_prompt=system_prompt,
+            system_prompt=effective_system_prompt,
             tools=active_tools,
             api_keys=api_keys,
             provider_order=order,
@@ -437,6 +516,13 @@ def run_agent_loop(
                     gate.get("reason", f"Tool '{tname}' requires your approval."),
                     request_id=request_id,
                 )
+                conf_response, conf_title, conf_summary, conf_body = _build_guarded_confirmation(
+                    conn,
+                    tname,
+                    targs,
+                    gate.get("reason", f"Tool '{tname}' requires your approval."),
+                    assistant_content=content,
+                )
                 with _PAUSED_LOCK:
                     _PAUSED_LOOPS[pend["action_id"]] = {
                         "action_id": pend["action_id"],
@@ -444,10 +530,11 @@ def run_agent_loop(
                         "tool_name": tname,
                         "args": targs,
                         "messages": list(messages),
-                        "system_prompt": system_prompt,
+                        "system_prompt": effective_system_prompt,
                         "api_keys": dict(api_keys),
                         "provider_order": list(order),
                         "request_id": request_id,
+                        "conversation_id": conversation_id,
                         "tools_used": list(tools_used),
                         "tool_results": list(tool_results),
                         "next_step": step + 1,
@@ -457,13 +544,13 @@ def run_agent_loop(
                     "ok": True,
                     "paused": True,
                     "cancelled": False,
-                    "response": f"Kirat, please confirm before I run **{tname}**.",
+                    "response": conf_response,
                     "pending_confirmation": {
                         "action_id": pend["action_id"],
                         "kind": "guarded_tool",
-                        "title": tname,
-                        "summary": gate.get("reason", f"Guarded tool: {tname}"),
-                        "body": json.dumps(mcp_safety.redact_secrets(targs), ensure_ascii=False),
+                        "title": conf_title,
+                        "summary": conf_summary,
+                        "body": conf_body,
                     },
                     "tools_used": tools_used,
                     "tool_results": tool_results,
@@ -626,6 +713,7 @@ def resume_paused_action(
         api_keys=state["api_keys"],
         provider_order=state["provider_order"],
         request_id=state["request_id"],
+        conversation_id=state.get("conversation_id", ""),
         llm_caller=llm_caller,
         tool_dispatcher=dispatcher,
         max_steps=state["max_steps"],
@@ -634,11 +722,17 @@ def resume_paused_action(
         initial_tool_results=tool_results,
         start_step=state["next_step"],
     )
-    return {
+    out: dict[str, Any] = {
         "ok": True,
         "action_id": action_id,
         "status": "executed",
         "result": env,
+        "response": resumed.get("response", ""),
         "agent_response": resumed.get("response", ""),
+        "conversation_id": state.get("conversation_id", ""),
         "tools_used": resumed.get("tools_used", tools_used),
     }
+    if resumed.get("paused") and resumed.get("pending_confirmation"):
+        out["paused"] = True
+        out["pending_confirmation"] = resumed["pending_confirmation"]
+    return out

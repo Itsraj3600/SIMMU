@@ -158,7 +158,7 @@ class TestAgentLoop(unittest.TestCase):
         )
         self.assertTrue(paused["paused"])
         self.assertEqual(paused["pending_confirmation"]["kind"], "guarded_tool")
-        self.assertEqual(paused["pending_confirmation"]["title"], "homelab_docker_restart")
+        self.assertEqual(paused["pending_confirmation"]["title"], "Homelab Docker Restart")
         self.assertEqual(len(dispatched), 0)
 
         action_id = paused["pending_confirmation"]["action_id"]

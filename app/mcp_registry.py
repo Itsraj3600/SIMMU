@@ -752,6 +752,9 @@ def get_active_llm_tools(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         if mod["id"] == "composio":
             tools.extend(composio_tools)
             continue
+        if mod["id"] == "code_sandbox":
+            if not (_has_secret(conn, "code_sandbox_url") or os.environ.get("CODE_SANDBOX_URL", "").strip()):
+                continue
         # If Composio actively covers this module and local OAuth/secret is NOT configured,
         # suppress the unconfigured built-in duplicates so the LLM calls the working Composio tool.
         if _is_covered_by_composio(mod["id"], composio_toolkits) and not _has_local_module_auth(conn, mod, oauth_counts):

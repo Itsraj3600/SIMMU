@@ -274,6 +274,17 @@ def complete_job(conn: sqlite3.Connection, job_id: str, ok: bool, summary: str) 
     conn.commit()
     if cur.rowcount <= 0 or not row:
         return None
+    try:
+        import proactive_engine
+        proactive_engine.create_task_notification(
+            conn,
+            title=f"Task {'Completed' if ok else 'Failed'}: {str(row[1] or 'Background Task')[:80]}",
+            body=summary[:1000],
+            conversation_id=row[2] or "",
+            category="task_complete",
+        )
+    except Exception:
+        pass
     return {"job_id": job_id, "target": row[0], "title": row[1], "conversation_id": row[2] or ""}
 
 

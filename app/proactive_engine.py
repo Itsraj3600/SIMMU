@@ -53,6 +53,22 @@ def initialize(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS simmu_task_notifications (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            conversation_id TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'task_complete',
+            seen INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_task_notif_seen_created ON simmu_task_notifications(seen, created_at DESC)"
+    )
+    conn.execute(
         "INSERT OR IGNORE INTO proactive_settings(id, enabled, quiet_start_hour, quiet_end_hour, morning_briefing_hour, last_briefing_date, updated_at) VALUES(1, 1, 23, 7, 8, '', ?)",
         (time.time(),),
     )
@@ -96,6 +112,83 @@ def is_quiet_hours(settings: dict[str, Any], hour: int | None = None) -> bool:
     if start < end:
         return start <= h < end
     return h >= start or h < end
+
+
+def create_task_notification(
+    conn: sqlite3.Connection,
+    *,
+    title: str,
+    body: str,
+    conversation_id: str = "",
+    category: str = "task_complete",
+) -> dict[str, Any]:
+    """Insert an unseen task/build/reply notification linked to a conversation_id."""
+    initialize(conn)
+    notif_id = f"tn_{uuid.uuid4().hex[:12]}"
+    cat = category if category in ("task_complete", "build_complete", "assistant_reply") else "task_complete"
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "INSERT INTO simmu_task_notifications(id, title, body, conversation_id, category, seen, created_at) VALUES(?, ?, ?, ?, ?, 0, ?)",
+        (notif_id, str(title or "SIMMU Update")[:160], str(body or "")[:1500], str(conversation_id or ""), cat, now),
+    )
+    conn.commit()
+    return {
+        "id": notif_id,
+        "title": str(title or "SIMMU Update")[:160],
+        "body": str(body or "")[:1500],
+        "conversation_id": str(conversation_id or ""),
+        "category": cat,
+        "seen": 0,
+        "created_at": now,
+    }
+
+
+def list_unseen_notifications(conn: sqlite3.Connection, limit: int = 20) -> list[dict[str, Any]]:
+    """Return unseen task notifications (seen = 0), newest first."""
+    initialize(conn)
+    rows = conn.execute(
+        "SELECT id, title, body, conversation_id, category, created_at FROM simmu_task_notifications WHERE seen = 0 ORDER BY created_at DESC LIMIT ?",
+        (max(1, min(int(limit), 100)),),
+    ).fetchall()
+    return [
+        {
+            "id": r[0],
+            "title": r[1],
+            "body": r[2],
+            "conversation_id": r[3] or "",
+            "category": r[4] or "task_complete",
+            "created_at": r[5],
+        }
+        for r in rows
+    ]
+
+
+def mark_notifications_seen(
+    conn: sqlite3.Connection,
+    *,
+    ids: list[str] | None = None,
+    conversation_id: str | None = None,
+) -> int:
+    """Mark matching notifications as seen = 1."""
+    initialize(conn)
+    updated = 0
+    clean_ids = [str(i).strip() for i in (ids or []) if str(i).strip()]
+    if clean_ids:
+        placeholders = ",".join("?" for _ in clean_ids)
+        cur = conn.execute(
+            f"UPDATE simmu_task_notifications SET seen = 1 WHERE id IN ({placeholders}) AND seen = 0",
+            clean_ids,
+        )
+        updated += cur.rowcount
+    conv = str(conversation_id or "").strip()
+    if conv:
+        cur = conn.execute(
+            "UPDATE simmu_task_notifications SET seen = 1 WHERE conversation_id = ? AND seen = 0",
+            (conv,),
+        )
+        updated += cur.rowcount
+    conn.commit()
+    return updated
 
 
 def emit_alert(conn: sqlite3.Connection, kind: str, title: str, body: str, severity: str = "info") -> dict[str, Any]:

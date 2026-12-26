@@ -1668,6 +1668,19 @@ class Handler(BaseHTTPRequestHandler):
                     conn.close()
             self.send_json(200, {"accounts": accounts, "counts": counts})
             return
+        if path == "/api/notifications/unseen":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    items = proactive_engine.list_unseen_notifications(conn, limit=20)
+                finally:
+                    conn.close()
+            self.send_json(200, {"ok": True, "items": items})
+            return
         oauth_start_match = re.fullmatch(r"/api/oauth/(google|microsoft|github)/start", path)
         if oauth_start_match:
             authorization = self.headers.get("Authorization", "")
@@ -2565,6 +2578,23 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         resumed = agent_loop.resume_paused_action(conn, target_id, approved)
                         if resumed is not None:
+                            _conv_id = str(resumed.get("conversation_id") or "").strip()
+                            _reply_txt = str(resumed.get("response") or resumed.get("agent_response") or "").strip()
+                            if _conv_id and _reply_txt:
+                                try:
+                                    save_message(_conv_id, "assistant", _reply_txt, "agent-loop-resumed", source_device="homelab")
+                                except Exception:
+                                    pass
+                                try:
+                                    proactive_engine.create_task_notification(
+                                        conn,
+                                        title="Simmu Action Completed",
+                                        body=_reply_txt[:1000],
+                                        conversation_id=_conv_id,
+                                        category="assistant_reply",
+                                    )
+                                except Exception:
+                                    pass
                             self.send_json(200, resumed)
                             return
                         exec_res = mcp_registry.dispatch_tool(conn, entry["tool_name"], entry.get("args") or {})
@@ -2572,6 +2602,22 @@ class Handler(BaseHTTPRequestHandler):
                         conn.close()
                 self.send_json(200, {"ok": True, "action_id": target_id, "status": "executed", "result": exec_res})
                 return
+        if path == "/api/notifications/seen":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            body = self.read_json()
+            ids = body.get("ids") if isinstance(body.get("ids"), list) else None
+            conv_id = str(body.get("conversation_id") or "").strip() or None
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    updated = proactive_engine.mark_notifications_seen(conn, ids=ids, conversation_id=conv_id)
+                finally:
+                    conn.close()
+            self.send_json(200, {"ok": True, "updated": updated})
+            return
         if path == "/api/simmu-mail":
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
@@ -4378,6 +4424,7 @@ class Handler(BaseHTTPRequestHandler):
                                     api_keys=_agent_keys,
                                     provider_order=_agent_order,
                                     request_id=request_id or "",
+                                    conversation_id=conversation_id,
                                     progress_cb=(lambda s, d: wajo_fo_mcp.update_progress(request_id, s, d)) if request_id else None,
                                 )
                             finally:

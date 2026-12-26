@@ -395,18 +395,26 @@ def _report_final_status(db_path: str, plan_id: str, title: str, conversation_id
                 "UPDATE self_build_plans SET status = ?, updated_at = ? WHERE plan_id = ?",
                 ("done" if ok else "failed", time.time(), plan_id),
             )
-            # Proactive notification
+            # Proactive notification + unseen task notification linked to conversation_id
             try:
                 import proactive_engine
                 proactive_engine.initialize(conn)
+                notif_title = f"Self-Builder {'Succeeded' if ok else 'Failed'}: {title[:80]}"
                 conn.execute(
                     "INSERT INTO proactive_alerts(alert_id, kind, title, body, severity, dismissed, created_at) VALUES(?, 'self_builder', ?, ?, ?, 0, datetime('now'))",
                     (
                         f"sb_{uuid.uuid4().hex[:10]}",
-                        f"Self-Builder {'Succeeded' if ok else 'Failed'}: {title[:80]}",
+                        notif_title,
                         detail[:1000],
                         "info" if ok else "warning",
                     ),
+                )
+                proactive_engine.create_task_notification(
+                    conn,
+                    title=notif_title,
+                    body=detail[:1000],
+                    conversation_id=conversation_id or "",
+                    category="build_complete",
                 )
             except Exception:
                 pass
