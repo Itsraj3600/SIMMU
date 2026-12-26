@@ -68,6 +68,29 @@ data class SimmuTaskNotification(
     val createdAt: String
 )
 
+data class SimmuJobStep(
+    val id: Long,
+    val seq: Int,
+    val kind: String,
+    val title: String,
+    val detail: String,
+    val diffBadge: String,
+    val status: String,
+    val createdAt: Double
+)
+
+data class SimmuJobTimeline(
+    val ok: Boolean,
+    val jobId: String,
+    val title: String,
+    val status: String,
+    val elapsedSec: Int,
+    val stepCount: Int,
+    val doneCount: Int,
+    val steps: List<SimmuJobStep>,
+    val resultSummary: String
+)
+
 data class WajoFoStatus(
     val connected: Boolean,
     val toolCount: Int,
@@ -126,7 +149,8 @@ data class SimmuChatResponse(
     val model: String = "",
     val fallbackUsed: Boolean = false,
     val steps: List<SimmuStep> = emptyList(),
-    val pendingConfirmation: PendingFoAction? = null
+    val pendingConfirmation: PendingFoAction? = null,
+    val liveJobId: String? = null
 )
 
 data class SimmuDevice(
@@ -364,6 +388,9 @@ object SimmuApiClient {
                     summary = pendingObj.optString("summary", "")
                 )
             } else null
+            val liveJobId = json.optString("live_job_id", "").ifBlank {
+                json.optString("job_id", "")
+            }.takeIf { it.isNotBlank() }
             return SimmuChatResponse(
                 text = json.optString("response", "Simmu returned an empty response."),
                 conversationId = json.optString("conversation_id", conversationId.orEmpty()),
@@ -371,7 +398,8 @@ object SimmuApiClient {
                 model = json.optString("model", ""),
                 fallbackUsed = json.optBoolean("fallback_used", false),
                 steps = parsedSteps,
-                pendingConfirmation = pendingAction
+                pendingConfirmation = pendingAction,
+                liveJobId = liveJobId
             )
         } finally {
             connection.disconnect()
@@ -1212,6 +1240,48 @@ object SimmuApiClient {
             val body = readBody(conn, status)
             if (status !in 200..299) return 0
             return JSONObject(body).optInt("updated", 0)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun getJobTimeline(token: String, jobId: String): SimmuJobTimeline? {
+        val encoded = java.net.URLEncoder.encode(jobId, "UTF-8")
+        val conn = openConnection("/api/antigravity/jobs/$encoded/steps", "GET", token)
+        try {
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) return null
+            val obj = JSONObject(body)
+            if (!obj.optBoolean("ok", false)) return null
+            val arr = obj.optJSONArray("steps") ?: JSONArray()
+            val steps = mutableListOf<SimmuJobStep>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optJSONObject(i) ?: continue
+                steps.add(
+                    SimmuJobStep(
+                        id = s.optLong("id", i.toLong()),
+                        seq = s.optInt("seq", i + 1),
+                        kind = s.optString("kind", "info"),
+                        title = s.optString("title", "Working…"),
+                        detail = s.optString("detail", ""),
+                        diffBadge = s.optString("diff_badge", ""),
+                        status = s.optString("status", "done"),
+                        createdAt = s.optDouble("created_at", 0.0)
+                    )
+                )
+            }
+            return SimmuJobTimeline(
+                ok = true,
+                jobId = obj.optString("job_id", jobId),
+                title = obj.optString("title", "Background Job"),
+                status = obj.optString("status", "running"),
+                elapsedSec = obj.optInt("elapsed_sec", 0),
+                stepCount = obj.optInt("step_count", steps.size),
+                doneCount = obj.optInt("done_count", steps.count { it.status == "done" }),
+                steps = steps,
+                resultSummary = obj.optString("result_summary", "")
+            )
         } finally {
             conn.disconnect()
         }

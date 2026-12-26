@@ -873,8 +873,17 @@ private fun SimmuHome(
                     activeServerConversationId = result.conversationId
                     tokenStore.saveConversationId(result.conversationId)
                 }
-                val meta = listOf(result.provider, result.model).filter { it.isNotBlank() }.joinToString(" · ")
-                appendMessage(ChatLine("Simmu", result.text, meta), activeServerConversationId)
+                val cleanModel = result.model.substringAfterLast(':').trim()
+                val cleanProv = result.provider.substringAfterLast(':').trim()
+                val meta = when {
+                    cleanModel.isNotBlank() -> cleanModel
+                    cleanProv.isNotBlank() -> cleanProv
+                    else -> ""
+                }
+                appendMessage(
+                    ChatLine("Simmu", result.text, meta, liveJobId = result.liveJobId),
+                    activeServerConversationId
+                )
                 if (result.pendingConfirmation != null) {
                     pendingFoAction = result.pendingConfirmation
                 }
@@ -1768,6 +1777,13 @@ private fun SimmuHome(
                                             lineHeight = 24.sp
                                         )
                                     }
+                                    if (!line.liveJobId.isNullOrBlank()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        com.kirxt.simmu.ui.LiveJobTimelineCard(
+                                            token = tokenStore.getToken().orEmpty(),
+                                            jobId = line.liveJobId
+                                        )
+                                    }
                                     val foundUrls = remember(line.text) {
                                         Regex("https?://[^\\s\"'<>)]+").findAll(line.text).map { it.value.trimEnd('.', ',', ';') }.distinct().take(2).toList()
                                     }
@@ -1912,7 +1928,10 @@ private fun SimmuHome(
                                                             res.optJSONObject("result")?.toString() ?: "Executed ${foAct.title}"
                                                         }
                                                     }
-                                                    appendMessage(ChatLine("Simmu", reply, "Guarded · Executed"))
+                                                    val liveJobId = res.optString("live_job_id", "").ifBlank {
+                                                        res.optString("job_id", "")
+                                                    }.takeIf { it.isNotBlank() }
+                                                    appendMessage(ChatLine("Simmu", reply, "Guarded · Executed", liveJobId = liveJobId))
                                                     if (res.optBoolean("paused") && res.has("pending_confirmation")) {
                                                         val pc = res.optJSONObject("pending_confirmation")
                                                         if (pc != null) {

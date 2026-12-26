@@ -10,7 +10,8 @@ data class ChatLine(
     val speaker: String,
     val text: String,
     val meta: String = "",
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val liveJobId: String? = null
 )
 
 data class ChatSession(
