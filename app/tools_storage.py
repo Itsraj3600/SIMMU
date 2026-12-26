@@ -121,20 +121,86 @@ def onedrive_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]
 # 3. Paperless-ngx (Self-hosted on kirxt-homelab)
 # ---------------------------------------------------------------------------
 def paperless_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) -> dict[str, Any]:
-    base_url = _get_secret(conn, "paperless_base_url", "PAPERLESS_URL", "http://kirxt-homelab:8000").rstrip("/")
-    token = _get_secret(conn, "paperless_api_token", "PAPERLESS_API_TOKEN")
+    token = _get_secret(conn, "paperless_api_token", "PAPERLESS_API_TOKEN") or _get_secret(conn, "paperless_token", "")
     if not token:
         return {"ok": False, "error": "Paperless-ngx API token not configured."}
-    headers = {"Authorization": f"Token {token}"}
     if action in ("search", "list"):
         params = urlencode({"query": args.get("query", ""), "page_size": int(args.get("limit", 10))})
-        return _http_json(f"{base_url}/api/documents/?{params}", headers=headers)
-    if action == "read_ocr":
+        subpath = f"/api/documents/?{params}"
+    elif action == "read_ocr":
         doc_id = int(args.get("document_id", 0))
-        return _http_json(f"{base_url}/api/documents/{doc_id}/", headers=headers)
-    if action == "list_tags":
-        return _http_json(f"{base_url}/api/tags/", headers=headers)
-    return {"ok": False, "error": f"Unsupported paperless action: {action}"}
+        subpath = f"/api/documents/{doc_id}/"
+    elif action == "list_tags":
+        subpath = "/api/tags/"
+    else:
+        return {"ok": False, "error": f"Unsupported paperless action: {action}"}
+    try:
+        import tools_infra
+        daemon_res = tools_infra.homelab_daemon_call("paperless_api", {"path": subpath, "token": token}, conn=conn)
+        if daemon_res.get("ok"):
+            return daemon_res
+    except Exception:
+        pass
+    base_url = _get_secret(conn, "paperless_base_url", "PAPERLESS_URL", "http://127.0.0.1:8010").rstrip("/")
+    return _http_json(f"{base_url}{subpath}", headers={"Authorization": f"Token {token}"})
+
+
+# ---------------------------------------------------------------------------
+# 6. Nextcloud (Native WebDAV / CalDAV on cloud.kirxt.xyz)
+# ---------------------------------------------------------------------------
+def nextcloud_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) -> dict[str, Any]:
+    import base64
+    import xml.etree.ElementTree as ET
+
+    base_url = (_get_secret(conn, "nextcloud_url", "NEXTCLOUD_URL") or "https://cloud.kirxt.xyz").rstrip("/")
+    user = _get_secret(conn, "nextcloud_user", "NEXTCLOUD_USER")
+    app_pw = _get_secret(conn, "nextcloud_app_password", "NEXTCLOUD_APP_PASSWORD")
+    if not (user and app_pw):
+        return {"ok": False, "error": "Nextcloud credentials not configured (save nextcloud_user + nextcloud_app_password)."}
+    b64 = base64.b64encode(f"{user}:{app_pw}".encode("utf-8")).decode("ascii")
+    headers = {"Authorization": f"Basic {b64}", "User-Agent": "SIMMU-Nextcloud/1.4"}
+
+    if action in ("list_files", "search_files"):
+        rel_path = str(args.get("path") or "").lstrip("/")
+        query = str(args.get("query") or "").strip().lower()
+        dav_url = f"{base_url}/remote.php/dav/files/{user}/{rel_path}"
+        req = Request(dav_url, method="PROPFIND", headers={**headers, "Depth": "1"})
+        try:
+            with urlopen(req, timeout=12) as resp:
+                xml_body = resp.read().decode("utf-8", errors="replace")
+            root = ET.fromstring(xml_body)
+            items = []
+            for resp_el in root.findall("{DAV:}response"):
+                href_el = resp_el.find("{DAV:}href")
+                if href_el is None or not href_el.text:
+                    continue
+                name = href_el.text.rstrip("/").split("/")[-1]
+                if not name or name == user:
+                    continue
+                if query and query not in name.lower():
+                    continue
+                items.append({"name": name, "href": href_el.text})
+            return {"ok": True, "url": base_url, "count": len(items), "items": items[:40]}
+        except Exception as exc:
+            return {"ok": False, "error": f"Nextcloud WebDAV error: {exc}"}
+
+    if action == "calendar_events":
+        cal_url = f"{base_url}/remote.php/dav/calendars/{user}/"
+        req = Request(cal_url, method="PROPFIND", headers={**headers, "Depth": "1"})
+        try:
+            with urlopen(req, timeout=12) as resp:
+                xml_body = resp.read().decode("utf-8", errors="replace")
+            root = ET.fromstring(xml_body)
+            cals = []
+            for resp_el in root.findall("{DAV:}response"):
+                href_el = resp_el.find("{DAV:}href")
+                if href_el is not None and href_el.text:
+                    cals.append(href_el.text)
+            return {"ok": True, "url": base_url, "calendars": cals[:20]}
+        except Exception as exc:
+            return {"ok": False, "error": f"Nextcloud CalDAV error: {exc}"}
+
+    return {"ok": False, "error": f"Unsupported nextcloud action: {action}"}
 
 
 # ---------------------------------------------------------------------------

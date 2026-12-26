@@ -50,7 +50,7 @@ MODULE_DEFINITIONS: list[dict[str, Any]] = [
         "requires_network": True,
         "tier": "autonomous",
         "guarded_actions": ["send"],
-        "config_keys": ["gmail_oauth_token"],
+        "config_keys": ["gmail_oauth_token", "gmail_email", "gmail_app_password", "google_oauth_client_id", "google_oauth_client_secret"],
         "description": "Read, search, summarize, draft, label (autonomous); send (guarded).",
         "tools": [
             {"name": "gmail_search", "description": "Search Gmail messages", "tier": "autonomous"},
@@ -199,6 +199,21 @@ MODULE_DEFINITIONS: list[dict[str, Any]] = [
         "description": "Self-hosted smart photo search & metadata browsing on kirxt-homelab.",
         "tools": [
             {"name": "immich_smart_search", "description": "Smart search photos in Immich", "tier": "autonomous"},
+        ],
+    },
+    {
+        "id": "nextcloud",
+        "name": "Nextcloud (cloud.kirxt.xyz)",
+        "category": "Storage & Docs",
+        "requires_network": True,
+        "tier": "autonomous",
+        "guarded_actions": [],
+        "config_keys": ["nextcloud_url", "nextcloud_user", "nextcloud_app_password"],
+        "description": "Self-hosted Nextcloud WebDAV files & CalDAV calendars on kirxt-homelab.",
+        "tools": [
+            {"name": "nextcloud_list_files", "description": "List files in Nextcloud via WebDAV", "tier": "autonomous"},
+            {"name": "nextcloud_search_files", "description": "Search files in Nextcloud via WebDAV", "tier": "autonomous"},
+            {"name": "nextcloud_calendar_events", "description": "List Nextcloud CalDAV calendars", "tier": "autonomous"},
         ],
     },
     # --- Category 3: Web & Code (5) ---
@@ -469,7 +484,7 @@ def initialize(conn: sqlite3.Connection) -> None:
     )
     now = time.time()
     for mod in MODULE_DEFINITIONS:
-        default_enabled = 0 if mod["id"] in ("code_sandbox", "browser_automation") else 1
+        default_enabled = 0 if mod["id"] in ("composio", "code_sandbox", "browser_automation", "telegram_bot", "discord_webhook") else 1
         conn.execute(
             "INSERT OR IGNORE INTO mcp_module_state(module_id, enabled, updated_at) VALUES(?, ?, ?)",
             (mod["id"], default_enabled, now),
@@ -668,18 +683,19 @@ def health_check(conn: sqlite3.Connection, module_id: str) -> dict[str, Any]:
                 ok = 200 <= resp.status < 400
                 detail = f"Stirling-PDF HTTP {resp.status}"
         elif module_id == "paperless_ngx":
+            tok = (conn.execute("SELECT secret_value FROM simmu_integrations WHERE key_name='paperless_api_token'").fetchone() or [""])[0]
+            res = tools_infra.homelab_daemon_call("paperless_api", {"path": "/api/documents/?page_size=1", "token": tok}, conn=conn)
+            ok = bool(res.get("ok")) or res.get("status") in (401, 403)
+            detail = f"Paperless-ngx HTTP {res.get('status', 200)} via homelab daemon" if ok else str(res.get("error"))
+        elif module_id == "nextcloud":
             url = (
-                (conn.execute("SELECT secret_value FROM simmu_integrations WHERE key_name='paperless_base_url'").fetchone() or [""])[0]
-                or "http://host.docker.internal:8010"
+                (conn.execute("SELECT secret_value FROM simmu_integrations WHERE key_name='nextcloud_url'").fetchone() or [""])[0]
+                or "https://cloud.kirxt.xyz"
             ).rstrip("/")
-            req = Request(f"{url}/api/", headers={"User-Agent": "SIMMU-Health/1.4"})
-            try:
-                with urlopen(req, timeout=5) as resp:
-                    ok = 200 <= resp.status < 400
-                    detail = f"Paperless-ngx HTTP {resp.status}"
-            except HTTPError as he:
-                ok = he.code in (401, 403)
-                detail = f"Paperless-ngx reachable (HTTP {he.code})"
+            req = Request(f"{url}/status.php", headers={"User-Agent": "SIMMU-Health/1.4"})
+            with urlopen(req, timeout=6) as resp:
+                ok = 200 <= resp.status < 400
+                detail = f"Nextcloud HTTP {resp.status} ({url})"
         elif module_id == "immich":
             url = (
                 (conn.execute("SELECT secret_value FROM simmu_integrations WHERE key_name='immich_base_url'").fetchone() or [""])[0]
@@ -752,6 +768,9 @@ TOOL_PARAM_SCHEMAS: dict[str, dict[str, Any]] = {
     "paperless_read_ocr": {"type": "object", "properties": {"document_id": {"type": "integer"}}, "required": ["document_id"]},
     "stirling_pdf_status": {"type": "object", "properties": {}, "required": []},
     "immich_smart_search": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    "nextcloud_list_files": {"type": "object", "properties": {"path": {"type": "string"}}, "required": []},
+    "nextcloud_search_files": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    "nextcloud_calendar_events": {"type": "object", "properties": {}, "required": []},
     "web_search": {"type": "object", "properties": {"query": {"type": "string", "description": "Web search query"}, "max_results": {"type": "integer"}}, "required": ["query"]},
     "web_read_url": {"type": "object", "properties": {"url": {"type": "string", "description": "Full http(s) URL to read"}}, "required": ["url"]},
     "browser_navigate": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
@@ -873,6 +892,8 @@ def dispatch_tool(conn: sqlite3.Connection, tool_name: str, args: dict[str, Any]
         return tools_storage.stirling_pdf_execute(conn, "status", args)
     if tool_name == "immich_smart_search":
         return tools_storage.immich_execute(conn, "smart_search", args)
+    if tool_name.startswith("nextcloud_"):
+        return tools_storage.nextcloud_execute(conn, tool_name.removeprefix("nextcloud_"), args)
     if tool_name == "web_search":
         return tools_dev.web_search_execute(conn, str(args.get("query", "")), int(args.get("max_results", 5)))
     if tool_name == "web_read_url":

@@ -456,6 +456,34 @@ class TestSelfBuilder(unittest.TestCase):
         self.assertEqual(calls["n"], 2)
         self.assertIn("Checked live logs", res["response"])
 
+    def test_native_gmail_imap_fallback_and_oauth_refresher(self) -> None:
+        from unittest.mock import patch
+        import oauth_manager
+        import tools_productivity
+
+        # Verify Composio is disabled by default & Nextcloud is registered
+        en_map = mcp_registry._get_enabled_map(self.conn)
+        self.assertFalse(en_map.get("composio", True))
+        self.assertIn("nextcloud", mcp_registry.MODULES_BY_ID)
+
+        # Verify Gmail IMAP fallback is invoked when gmail_email + gmail_app_password are saved
+        self.conn.execute(
+            "INSERT INTO simmu_integrations(key_name, secret_value, updated_at) VALUES('gmail_email', 'kirat@example.com', 1)"
+        )
+        self.conn.execute(
+            "INSERT INTO simmu_integrations(key_name, secret_value, updated_at) VALUES('gmail_app_password', 'app-pw-1234', 1)"
+        )
+        self.conn.commit()
+        with patch.object(tools_productivity, "_gmail_imap_smtp_execute", return_value={"ok": True, "via": "imap", "count": 2}) as mock_imap:
+            res = tools_productivity.gmail_execute(self.conn, "search", {"query": "invoice"})
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["via"], "imap")
+            mock_imap.assert_called_once()
+
+        # Verify refresh_all_tokens runs cleanly with 0 accounts
+        stats = oauth_manager.refresh_all_tokens(self.conn)
+        self.assertEqual(stats["checked"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

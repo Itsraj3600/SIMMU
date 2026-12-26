@@ -34,18 +34,29 @@ MICROSOFT_SCOPES = "Files.ReadWrite User.Read offline_access"
 GITHUB_SCOPES = "repo read:user workflow"
 
 
-def _secret(name: str, default: str = "") -> str:
+def _secret(name: str, default: str = "", conn: sqlite3.Connection | None = None) -> str:
+    if conn is not None:
+        try:
+            row = conn.execute(
+                "SELECT secret_value FROM simmu_integrations WHERE key_name = ?",
+                (name.lower(),),
+            ).fetchone()
+            if row and (row[0] or "").strip():
+                return row[0].strip()
+        except sqlite3.Error:
+            pass
     env_val = os.environ.get(name.upper(), "").strip()
     if env_val:
         return env_val
-    path = f"/run/secrets/{name.lower()}"
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            v = fh.read().strip()
-            if v:
-                return v
-    except OSError:
-        pass
+    for base in ("/run/secrets", "/opt/homelab/secrets/simmu"):
+        path = f"{base}/{name.lower()}"
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                v = fh.read().strip()
+                if v:
+                    return v
+        except OSError:
+            pass
     return default
 
 
@@ -122,32 +133,25 @@ def _base_callback_url() -> str:
 # ---------------------------------------------------------------------------
 # Google Multi-Account OAuth2
 # ---------------------------------------------------------------------------
-def _composio_fallback_url(conn: sqlite3.Connection | None, provider: str) -> dict[str, Any] | None:
-    if conn is None:
-        return None
-    try:
-        import tools_composio
-        if not tools_composio.is_configured(conn):
-            return None
-        slug_map = {"google": "gmail", "microsoft": "one_drive", "github": "github"}
-        slug = slug_map.get(provider, provider)
-        return {
-            "ok": True,
-            "provider": provider,
-            "via": "composio",
-            "configured": True,
-            "auth_url": f"https://app.composio.dev/apps/{slug}",
-        }
-    except Exception:
-        return None
+def _native_oauth_setup_guide(provider: str) -> dict[str, Any]:
+    cb = f"{_base_callback_url()}/api/oauth/{provider}/callback"
+    return {
+        "ok": False,
+        "provider": provider,
+        "configured": False,
+        "redirect_uri": cb,
+        "error": (
+            f"Native {provider.title()} OAuth client ID/secret not saved yet. "
+            f"Create an OAuth client with Redirect URI `{cb}` and save `{provider}_oauth_client_id` "
+            f"& `{provider}_oauth_client_secret` in SIMMU Connectors."
+        ),
+    }
 
 
 def build_google_auth_url(state: str | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
-    client_id = _secret("google_oauth_client_id")
+    client_id = _secret("google_oauth_client_id", conn=conn)
     if not client_id:
-        fb = _composio_fallback_url(conn, "google")
-        if fb:
-            return fb
+        return _native_oauth_setup_guide("google")
     redirect_uri = f"{_base_callback_url()}/api/oauth/google/callback"
     st = state or secrets.token_urlsafe(20)
     params = urlencode({
@@ -197,11 +201,9 @@ def exchange_google_code(conn: sqlite3.Connection, code: str) -> dict[str, Any]:
 # Microsoft Direct OAuth2 (OneDrive / Graph)
 # ---------------------------------------------------------------------------
 def build_microsoft_auth_url(state: str | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
-    client_id = _secret("microsoft_oauth_client_id")
+    client_id = _secret("microsoft_oauth_client_id", conn=conn)
     if not client_id:
-        fb = _composio_fallback_url(conn, "microsoft")
-        if fb:
-            return fb
+        return _native_oauth_setup_guide("microsoft")
     redirect_uri = f"{_base_callback_url()}/api/oauth/microsoft/callback"
     st = state or secrets.token_urlsafe(20)
     params = urlencode({
@@ -251,11 +253,9 @@ def exchange_microsoft_code(conn: sqlite3.Connection, code: str) -> dict[str, An
 # GitHub Direct OAuth2
 # ---------------------------------------------------------------------------
 def build_github_auth_url(state: str | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
-    client_id = _secret("github_oauth_client_id")
+    client_id = _secret("github_oauth_client_id", conn=conn)
     if not client_id:
-        fb = _composio_fallback_url(conn, "github")
-        if fb:
-            return fb
+        return _native_oauth_setup_guide("github")
     redirect_uri = f"{_base_callback_url()}/api/oauth/github/callback"
     st = state or secrets.token_urlsafe(20)
     params = urlencode({
@@ -389,6 +389,79 @@ def get_access_token(conn: sqlite3.Connection, provider: str = "google") -> str:
     now = time.time()
     if access_token and (not expires_at or now < float(expires_at) - 60):
         return access_token
+
+
+def refresh_all_tokens(conn: sqlite3.Connection) -> dict[str, int]:
+    """Proactively refresh all stored Google & Microsoft OAuth tokens so they stay permanently alive."""
+    initialize(conn)
+    rows = conn.execute(
+        "SELECT account_id, provider, refresh_token FROM oauth_accounts WHERE provider IN ('google', 'microsoft') AND refresh_token != ''"
+    ).fetchall()
+    refreshed = 0
+    failed = 0
+    for account_id, provider, enc_refresh in rows:
+        refresh_tok = _deobfuscate_token(enc_refresh)
+        if not refresh_tok:
+            continue
+        if provider == "google":
+            cid = _secret("google_oauth_client_id", conn=conn)
+            csec = _secret("google_oauth_client_secret", conn=conn)
+            if not (cid and csec):
+                continue
+            res = _post_form("https://oauth2.googleapis.com/token", {
+                "client_id": cid,
+                "client_secret": csec,
+                "refresh_token": refresh_tok,
+                "grant_type": "refresh_token",
+            })
+        else:
+            cid = _secret("microsoft_oauth_client_id", conn=conn)
+            csec = _secret("microsoft_oauth_client_secret", conn=conn)
+            if not (cid and csec):
+                continue
+            res = _post_form("https://login.microsoftonline.com/common/oauth2/v2.0/token", {
+                "client_id": cid,
+                "client_secret": csec,
+                "refresh_token": refresh_tok,
+                "grant_type": "refresh_token",
+                "scope": MICROSOFT_SCOPES,
+            })
+        if res.get("ok") and (res.get("data") or {}).get("access_token"):
+            data = res["data"]
+            new_access = _obfuscate_token(data["access_token"])
+            new_refresh = _obfuscate_token(data["refresh_token"]) if data.get("refresh_token") else enc_refresh
+            new_exp = time.time() + float(data.get("expires_in", 3600))
+            conn.execute(
+                "UPDATE oauth_accounts SET access_token = ?, refresh_token = ?, expires_at = ?, updated_at = ? WHERE account_id = ?",
+                (new_access, new_refresh, new_exp, time.time(), account_id),
+            )
+            refreshed += 1
+        else:
+            failed += 1
+    if refreshed:
+        conn.commit()
+    return {"checked": len(rows), "refreshed": refreshed, "failed": failed}
+
+
+def start_token_refresher(db_connect, db_lock, interval_sec: int = 21600) -> None:
+    """Start a background daemon thread that proactively refreshes OAuth tokens every 6 hours."""
+    import threading
+
+    def _loop() -> None:
+        while True:
+            time.sleep(max(60, int(interval_sec)))
+            try:
+                with db_lock:
+                    conn = db_connect()
+                    try:
+                        refresh_all_tokens(conn)
+                    finally:
+                        conn.close()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_loop, name="simmu-oauth-refresher", daemon=True)
+    t.start()
     if provider == "google" and refresh_token:
         cid = _secret("google_oauth_client_id")
         csec = _secret("google_oauth_client_secret")
@@ -412,3 +485,76 @@ def get_access_token(conn: sqlite3.Connection, provider: str = "google") -> str:
             except Exception:
                 pass
     return access_token
+
+
+def refresh_all_tokens(conn: sqlite3.Connection) -> dict[str, int]:
+    """Proactively refresh all stored Google & Microsoft OAuth tokens so they stay permanently alive."""
+    initialize(conn)
+    rows = conn.execute(
+        "SELECT account_id, provider, refresh_token FROM oauth_accounts WHERE provider IN ('google', 'microsoft') AND refresh_token != ''"
+    ).fetchall()
+    refreshed = 0
+    failed = 0
+    for account_id, provider, enc_refresh in rows:
+        refresh_tok = _deobfuscate_token(enc_refresh)
+        if not refresh_tok:
+            continue
+        if provider == "google":
+            cid = _secret("google_oauth_client_id", conn=conn)
+            csec = _secret("google_oauth_client_secret", conn=conn)
+            if not (cid and csec):
+                continue
+            res = _post_form("https://oauth2.googleapis.com/token", {
+                "client_id": cid,
+                "client_secret": csec,
+                "refresh_token": refresh_tok,
+                "grant_type": "refresh_token",
+            })
+        else:
+            cid = _secret("microsoft_oauth_client_id", conn=conn)
+            csec = _secret("microsoft_oauth_client_secret", conn=conn)
+            if not (cid and csec):
+                continue
+            res = _post_form("https://login.microsoftonline.com/common/oauth2/v2.0/token", {
+                "client_id": cid,
+                "client_secret": csec,
+                "refresh_token": refresh_tok,
+                "grant_type": "refresh_token",
+                "scope": MICROSOFT_SCOPES,
+            })
+        if res.get("ok") and (res.get("data") or {}).get("access_token"):
+            data = res["data"]
+            new_access = _obfuscate_token(data["access_token"])
+            new_refresh = _obfuscate_token(data["refresh_token"]) if data.get("refresh_token") else enc_refresh
+            new_exp = time.time() + float(data.get("expires_in", 3600))
+            conn.execute(
+                "UPDATE oauth_accounts SET access_token = ?, refresh_token = ?, expires_at = ?, updated_at = ? WHERE account_id = ?",
+                (new_access, new_refresh, new_exp, time.time(), account_id),
+            )
+            refreshed += 1
+        else:
+            failed += 1
+    if refreshed:
+        conn.commit()
+    return {"checked": len(rows), "refreshed": refreshed, "failed": failed}
+
+
+def start_token_refresher(db_connect, db_lock, interval_sec: int = 21600) -> None:
+    """Start a background daemon thread that proactively refreshes OAuth tokens every 6 hours."""
+    import threading
+
+    def _loop() -> None:
+        while True:
+            time.sleep(max(60, int(interval_sec)))
+            try:
+                with db_lock:
+                    conn = db_connect()
+                    try:
+                        refresh_all_tokens(conn)
+                    finally:
+                        conn.close()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_loop, name="simmu-oauth-refresher", daemon=True)
+    t.start()

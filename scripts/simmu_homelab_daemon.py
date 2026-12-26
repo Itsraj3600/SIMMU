@@ -338,6 +338,28 @@ def tool_homelab_shell_exec(args: dict[str, Any]) -> dict[str, Any]:
     return _run(["/bin/bash", "-lc", cmd_str], timeout=timeout)
 
 
+def tool_paperless_api(args: dict[str, Any]) -> dict[str, Any]:
+    """Safe read-only proxy to local Paperless-ngx (http://127.0.0.1:8010/api/...)."""
+    subpath = str(args.get("path") or "/api/").strip()
+    if not subpath.startswith("/api/") or ".." in subpath:
+        return {"ok": False, "error": "path must start with /api/"}
+    token = str(args.get("token") or "").strip()
+    headers = {"Accept": "application/json", "User-Agent": "SIMMU-Homelab-Daemon/1.4"}
+    if token:
+        headers["Authorization"] = f"Token {token}"
+    req = Request(f"http://127.0.0.1:8010{subpath}", method="GET", headers=headers)
+    try:
+        with urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                return {"ok": True, "status": resp.status, "data": json.loads(raw)}
+            except Exception:
+                return {"ok": True, "status": resp.status, "text": raw[:4000]}
+    except Exception as exc:
+        code = getattr(exc, "code", 0)
+        return {"ok": False, "status": code, "error": str(exc)}
+
+
 TOOL_HANDLERS = {
     "docker_ps": tool_docker_ps,
     "docker_logs": tool_docker_logs,
@@ -348,6 +370,7 @@ TOOL_HANDLERS = {
     "docker_restart": tool_docker_restart,
     "rename_media_file": tool_rename_media_file,
     "homelab_shell_exec": tool_homelab_shell_exec,
+    "paperless_api": tool_paperless_api,
 }
 
 

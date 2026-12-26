@@ -4705,6 +4705,7 @@ def main():
     self_builder.init_db(conn)
     conn.close()
     simmu_power_suite.start_background_workers(db_connect, DB_LOCK, wajo_fo_mcp)
+    oauth_manager.start_token_refresher(db_connect, DB_LOCK, interval_sec=21600)
     try:
         os.chmod(DB_PATH, 0o600)
     except OSError:

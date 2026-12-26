@@ -96,19 +96,135 @@ def init_notes_db(conn: sqlite3.Connection) -> None:
 # ---------------------------------------------------------------------------
 # 1. Gmail (delegates to wajo_fo_mcp when configured)
 # ---------------------------------------------------------------------------
+def _gmail_imap_smtp_execute(
+    email_addr: str,
+    app_password: str,
+    action: str,
+    args: dict[str, Any],
+) -> dict[str, Any]:
+    """100% native Gmail IMAP (993) + SMTP (587) fallback using Gmail App Password."""
+    import email
+    import imaplib
+    import smtplib
+    from email.message import EmailMessage
+
+    if action in ("list", "search"):
+        q = str(args.get("query") or "").strip()
+        max_results = max(1, min(int(args.get("max_results", 10)), 25))
+        with imaplib.IMAP4_SSL("imap.gmail.com", 993) as imap:
+            imap.login(email_addr, app_password)
+            imap.select("INBOX", readonly=True)
+            criteria = f'(TEXT "{q}")' if q else "ALL"
+            typ, data = imap.search(None, criteria)
+            if typ != "OK":
+                return {"ok": False, "error": "IMAP search failed"}
+            ids = (data[0] or b"").split()[-max_results:]
+            messages = []
+            for mid in reversed(ids):
+                t2, msg_data = imap.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
+                if t2 != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+                    continue
+                hdr = email.message_from_bytes(msg_data[0][1])
+                messages.append({
+                    "id": mid.decode("ascii", errors="ignore"),
+                    "from": str(hdr.get("From", "")),
+                    "subject": str(hdr.get("Subject", "")),
+                    "date": str(hdr.get("Date", "")),
+                })
+            return {"ok": True, "via": "imap", "count": len(messages), "messages": messages}
+
+    if action == "read":
+        msg_id = str(args.get("message_id") or "").strip()
+        if not msg_id:
+            return {"ok": False, "error": "message_id is required"}
+        with imaplib.IMAP4_SSL("imap.gmail.com", 993) as imap:
+            imap.login(email_addr, app_password)
+            imap.select("INBOX", readonly=True)
+            typ, msg_data = imap.fetch(msg_id.encode("ascii"), "(RFC822)")
+            if typ != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+                return {"ok": False, "error": f"Message {msg_id} not found"}
+            msg = email.message_from_bytes(msg_data[0][1])
+            body_txt = ""
+            if msg.is_multipart():
+                for part in msg.walk():
+                    if part.get_content_type() == "text/plain" and not part.get("Content-Disposition"):
+                        payload = part.get_payload(decode=True)
+                        if payload:
+                            body_txt = payload.decode("utf-8", errors="replace")
+                            break
+            else:
+                payload = msg.get_payload(decode=True)
+                body_txt = payload.decode("utf-8", errors="replace") if payload else ""
+            return {
+                "ok": True,
+                "via": "imap",
+                "id": msg_id,
+                "from": str(msg.get("From", "")),
+                "subject": str(msg.get("Subject", "")),
+                "date": str(msg.get("Date", "")),
+                "body": body_txt[:4000],
+            }
+
+    if action == "draft":
+        to_addr = str(args.get("to") or "").strip()
+        subj = str(args.get("subject") or "").strip()
+        body_txt = str(args.get("body") or "")
+        msg = EmailMessage()
+        msg["From"] = email_addr
+        msg["To"] = to_addr
+        msg["Subject"] = subj
+        msg.set_content(body_txt)
+        with imaplib.IMAP4_SSL("imap.gmail.com", 993) as imap:
+            imap.login(email_addr, app_password)
+            imap.append("[Gmail]/Drafts", "\\Draft", imaplib.Time2Internaldate(time.time()), msg.as_bytes())
+        return {"ok": True, "via": "imap", "status": "draft_saved", "to": to_addr, "subject": subj}
+
+    if action == "send":
+        to_addr = str(args.get("to") or "").strip()
+        subj = str(args.get("subject") or "").strip()
+        body_txt = str(args.get("body") or "")
+        if not to_addr:
+            return {"ok": False, "error": "to address is required"}
+        msg = EmailMessage()
+        msg["From"] = email_addr
+        msg["To"] = to_addr
+        msg["Subject"] = subj
+        msg.set_content(body_txt)
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=15) as smtp:
+            smtp.starttls()
+            smtp.login(email_addr, app_password)
+            smtp.send_message(msg)
+        return {"ok": True, "via": "smtp", "status": "sent", "to": to_addr, "subject": subj}
+
+    return {"ok": False, "error": f"Unsupported Gmail IMAP/SMTP action: {action}"}
+
+
 def gmail_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) -> dict[str, Any]:
     try:
         import wajo_fo_mcp
     except ImportError:
         wajo_fo_mcp = None
     token = _get_secret(conn, "gmail_oauth_token", "GMAIL_OAUTH_TOKEN")
+    if not token:
+        try:
+            import oauth_manager
+            token = oauth_manager.get_access_token(conn, "google")
+        except Exception:
+            token = ""
     if wajo_fo_mcp and hasattr(wajo_fo_mcp, "call_tool"):
         try:
             return {"ok": True, "result": wajo_fo_mcp.call_tool(f"gmail_{action}", args)}
         except Exception:
             pass
     if not token:
-        return {"ok": False, "error": "Gmail OAuth token not configured. Configure via /api/integrations/gmail/config."}
+        email_addr = _get_secret(conn, "gmail_email", "GMAIL_EMAIL")
+        app_pw = _get_secret(conn, "gmail_app_password", "GMAIL_APP_PASSWORD")
+        if email_addr and app_pw:
+            try:
+                return _gmail_imap_smtp_execute(email_addr, app_pw, action, args)
+            except Exception as exc:
+                return {"ok": False, "error": f"Gmail IMAP/SMTP error: {exc}"}
+        return {"ok": False, "error": "Gmail not configured. Connect Google OAuth or save gmail_email + gmail_app_password."}
     headers = {"Authorization": f"Bearer {token}"}
     if action in ("list", "search"):
         q = urlencode({"q": args.get("query", ""), "maxResults": int(args.get("max_results", 10))})
