@@ -481,13 +481,38 @@ def _has_secret(conn: sqlite3.Connection, key_name: str) -> bool:
     return False
 
 
-def _compute_status(conn: sqlite3.Connection, mod: dict[str, Any], enabled: bool, oauth_counts: dict[str, int] | None = None) -> str:
+def _has_local_module_auth(conn: sqlite3.Connection, mod: dict[str, Any], oauth_counts: dict[str, int] | None = None) -> bool:
+    provider = OAUTH_PROVIDER_FOR_MODULE.get(mod["id"])
+    if provider and oauth_counts and oauth_counts.get(provider, 0) > 0:
+        return True
+    keys = mod.get("config_keys") or []
+    if not keys:
+        return True
+    return any(_has_secret(conn, k) for k in keys)
+
+
+def _is_covered_by_composio(mod_id: str, composio_toolkits: set[str] | None) -> bool:
+    if not composio_toolkits:
+        return False
+    mapped = tools_composio.MODULE_TO_COMPOSIO_TOOLKITS.get(mod_id) or ()
+    return any(tk in composio_toolkits for tk in mapped)
+
+
+def _compute_status(
+    conn: sqlite3.Connection,
+    mod: dict[str, Any],
+    enabled: bool,
+    oauth_counts: dict[str, int] | None = None,
+    composio_toolkits: set[str] | None = None,
+) -> str:
     if not enabled:
         return "disabled"
     provider = OAUTH_PROVIDER_FOR_MODULE.get(mod["id"])
     if provider and oauth_counts and oauth_counts.get(provider, 0) > 0:
         n = oauth_counts[provider]
         return f"Connected ({n} {'account' if n == 1 else 'accounts'})"
+    if _is_covered_by_composio(mod["id"], composio_toolkits):
+        return "Connected via Composio"
     keys = mod.get("config_keys") or []
     if not keys:
         return "connected"
@@ -499,10 +524,11 @@ def _compute_status(conn: sqlite3.Connection, mod: dict[str, Any], enabled: bool
 def list_modules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     enabled_map = _get_enabled_map(conn)
     oauth_counts = oauth_manager.count_by_provider(conn)
+    composio_toolkits = tools_composio.get_connected_toolkits(conn) if enabled_map.get("composio", True) else set()
     out = []
     for mod in MODULE_DEFINITIONS:
         enabled = enabled_map.get(mod["id"], True)
-        status = _compute_status(conn, mod, enabled, oauth_counts)
+        status = _compute_status(conn, mod, enabled, oauth_counts, composio_toolkits)
         provider = OAUTH_PROVIDER_FOR_MODULE.get(mod["id"])
         out.append({
             "id": mod["id"],
@@ -692,13 +718,21 @@ TOOL_PARAM_SCHEMAS: dict[str, dict[str, Any]] = {
 
 def get_active_llm_tools(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     enabled_map = _get_enabled_map(conn)
+    oauth_counts = oauth_manager.count_by_provider(conn)
+    composio_enabled = enabled_map.get("composio", True) and tools_composio.is_configured(conn)
+    composio_tools = tools_composio.fetch_connected_tools(conn) if composio_enabled else []
+    composio_toolkits = {t.get("toolkit", "") for t in composio_tools if t.get("toolkit")}
+
     tools: list[dict[str, Any]] = []
     for mod in MODULE_DEFINITIONS:
         if not enabled_map.get(mod["id"], True):
             continue
         if mod["id"] == "composio":
-            if tools_composio.is_configured(conn):
-                tools.extend(tools_composio.fetch_connected_tools(conn))
+            tools.extend(composio_tools)
+            continue
+        # If Composio actively covers this module and local OAuth/secret is NOT configured,
+        # suppress the unconfigured built-in duplicates so the LLM calls the working Composio tool.
+        if _is_covered_by_composio(mod["id"], composio_toolkits) and not _has_local_module_auth(conn, mod, oauth_counts):
             continue
         for t in mod["tools"]:
             tools.append({
