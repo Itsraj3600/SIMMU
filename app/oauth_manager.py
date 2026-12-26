@@ -25,9 +25,12 @@ GOOGLE_SCOPES = " ".join([
     "profile",
     "https://www.googleapis.com/auth/gmail.modify",
     "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/contacts.readonly",
     "https://www.googleapis.com/auth/tasks",
-    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/youtube.readonly",
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/documents",
 ])
 
 MICROSOFT_SCOPES = "Files.ReadWrite User.Read offline_access"
