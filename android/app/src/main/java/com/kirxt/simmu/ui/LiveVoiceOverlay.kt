@@ -264,6 +264,40 @@ fun LiveVoiceOverlay(
                 onAmplitude = { amp -> mainHandler.post { amplitude = amp } },
                 onToolCall = { toolName, args ->
                     when (toolName) {
+                        "simmu_plan_or_run_task" -> {
+                            val tok = tokenStore.getToken().orEmpty()
+                            val task = args.optString("task", "").trim()
+                            val confirmed = args.optBoolean("confirmed", false)
+                            if (tok.isBlank() || task.isBlank()) {
+                                "Cannot run task: missing token or task description."
+                            } else {
+                                runCatching {
+                                    val res = SimmuApiClient.runLiveTask(tok, task, confirmed)
+                                    val st = res.optString("status", "done")
+                                    when (st) {
+                                        "needs_confirmation" -> "NEEDS_CONFIRMATION: ${res.optString("spoken_prompt", res.optString("plan_summary"))}"
+                                        "running" -> "RUNNING job_id=${res.optString("job_id")}: ${res.optString("result", "Started on homelab.")}"
+                                        else -> res.optString("result", "Done.")
+                                    }
+                                }.getOrElse { "Task failed: ${it.message}" }
+                            }
+                        }
+                        "simmu_check_task_progress" -> {
+                            val tok = tokenStore.getToken().orEmpty()
+                            val jid = args.optString("job_id", "").trim()
+                            if (tok.isBlank() || jid.isBlank()) {
+                                "Missing job_id."
+                            } else {
+                                runCatching {
+                                    val tl = SimmuApiClient.getJobTimeline(tok, jid)
+                                    if (tl == null) "Job $jid not found."
+                                    else {
+                                        val latest = tl.steps.lastOrNull()?.title ?: tl.status
+                                        "status=${tl.status}, steps=${tl.doneCount}/${tl.stepCount}, latest='$latest'${if (tl.resultSummary.isNotBlank()) ", summary='${tl.resultSummary.take(240)}'" else ""}"
+                                    }
+                                }.getOrElse { "Progress check failed: ${it.message}" }
+                            }
+                        }
                         "simmu_camera_look" -> {
                             val facing = args.optString("facing", "back").lowercase()
                             val front = facing.contains("front") || facing.contains("selfie")

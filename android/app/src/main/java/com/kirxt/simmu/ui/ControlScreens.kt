@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -167,12 +168,31 @@ fun PermissionsApprovalsScreen(tokenStore: TokenStore) {
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var perms by remember { mutableStateOf<SimmuPermissionsResult?>(null) }
+    var activeLevel by remember { mutableStateOf(2) }
+    var savingLevel by remember { mutableStateOf(false) }
     val approvals = remember { mutableStateListOf<SimmuApproval>() }
     var riskPolicy by remember { mutableStateOf(RiskPolicyStore.load(context)) }
 
     fun updateRisk(newPolicy: com.kirxt.simmu.security.SmartRiskPolicy) {
         riskPolicy = newPolicy
         RiskPolicyStore.save(context, newPolicy)
+    }
+
+    fun selectPermissionLevel(level: Int) {
+        val token = tokenStore.getToken() ?: return
+        savingLevel = true
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { SimmuApiClient.setPermissionLevel(token, level) }.getOrDefault(false)
+            }
+            if (ok) {
+                activeLevel = level
+                Toast.makeText(context, "Permission mode set to Level $level", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Could not update permission level", Toast.LENGTH_SHORT).show()
+            }
+            savingLevel = false
+        }
     }
 
     fun refresh() {
@@ -185,8 +205,10 @@ fun PermissionsApprovalsScreen(tokenStore: TokenStore) {
         scope.launch {
             try {
                 val p = withContext(Dispatchers.IO) { runCatching { SimmuApiClient.getPermissions(token) }.getOrNull() }
+                val lvl = withContext(Dispatchers.IO) { runCatching { SimmuApiClient.getPermissionLevel(token) }.getOrDefault(activeLevel) }
                 val a = withContext(Dispatchers.IO) { SimmuApiClient.getApprovals(token) }
                 perms = p
+                activeLevel = lvl
                 approvals.clear()
                 approvals.addAll(a)
             } catch (e: Exception) {
@@ -213,6 +235,62 @@ fun PermissionsApprovalsScreen(tokenStore: TokenStore) {
                 Text("Permissions & Approvals", color = SimmuColors.TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 IconButton(onClick = { refresh() }, enabled = !loading) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = SimmuColors.TextPrimary)
+                }
+            }
+        }
+        item {
+            SimmuCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("4-Level Permission Mode", color = SimmuColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Surface(
+                            color = if (activeLevel == 4) Color(0xFF7F1D1D) else Color(0xFF1E3A5F),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = "Level $activeLevel Active",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    val modes = listOf(
+                        Triple(1, "1 · Restricted", "No automation; every tool call requires approval."),
+                        Triple(2, "2 · Normal (1-Tap Process)", "1-Tap Approve authorizes the entire multi-step process."),
+                        Triple(3, "3 · Free (No Shell/Admin)", "Auto-runs everything except shell, sudo, PowerShell & restarts."),
+                        Triple(4, "4 · God Mode (Full Control)", "Full autonomy across Kirat's devices without confirmation.")
+                    )
+                    modes.forEach { (lvl, label, desc) ->
+                        val selected = activeLevel == lvl
+                        Surface(
+                            color = if (selected) Color(0xFF131C2B) else Color(0xFF0A0C10),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) (if (lvl == 4) Color(0xFFEF4444) else Color(0xFF60A5FA)) else Color(0xFF1F2937)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !savingLevel) { selectPermissionLevel(lvl) }
+                        ) {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(
+                                    label,
+                                    color = if (selected) Color.White else SimmuColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(desc, color = SimmuColors.TextSecondary, fontSize = 12.sp)
+                            }
+                        }
+                    }
                 }
             }
         }

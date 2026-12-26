@@ -1245,6 +1245,56 @@ object SimmuApiClient {
         }
     }
 
+    fun getPermissionLevel(token: String): Int {
+        val conn = openConnection("/v1/permissions", "GET", token)
+        try {
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) return 2
+            val obj = JSONObject(body)
+            return obj.optInt("level", obj.optJSONObject("permission")?.optInt("level", 2) ?: 2).coerceIn(1, 4)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun setPermissionLevel(token: String, level: Int): Boolean {
+        val conn = openConnection("/v1/permissions", "PUT", token)
+        try {
+            conn.doOutput = true
+            val payload = JSONObject().put("level", level.coerceIn(1, 4))
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            readBody(conn, status)
+            return status in 200..299
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun runLiveTask(
+        token: String,
+        task: String,
+        confirmed: Boolean,
+        conversationId: String = ""
+    ): JSONObject {
+        val conn = openConnection("/api/live/task", "POST", token)
+        try {
+            conn.doOutput = true
+            val payload = JSONObject()
+                .put("task", task)
+                .put("confirm_granted", confirmed)
+            if (conversationId.isNotBlank()) payload.put("conversation_id", conversationId)
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) throw IOException(errorMessage(body, status))
+            return JSONObject(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     fun getJobTimeline(token: String, jobId: String): SimmuJobTimeline? {
         val encoded = java.net.URLEncoder.encode(jobId, "UTF-8")
         val conn = openConnection("/api/antigravity/jobs/$encoded/steps", "GET", token)

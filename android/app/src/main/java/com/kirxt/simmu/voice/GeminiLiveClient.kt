@@ -408,6 +408,35 @@ class GeminiLiveClient(
                     )
                     .put("required", JSONArray().put("target").put("instructions"))
             )
+        val liveTaskTool = JSONObject()
+            .put("name", "simmu_plan_or_run_task")
+            .put("description", "Plan or execute any real action on Kirat's Phone, Homelab, Plex, KiratsPC, or SIMMU itself. Call with confirmed=false first to get the plan and verbally ask Kirat to confirm (unless Level 4 God Mode auto-runs it); once Kirat says yes, call with confirmed=true.")
+            .put(
+                "parameters",
+                JSONObject()
+                    .put("type", "OBJECT")
+                    .put(
+                        "properties",
+                        JSONObject()
+                            .put("task", JSONObject().put("type", "STRING").put("description", "Clear description of the task to plan or execute"))
+                            .put("confirmed", JSONObject().put("type", "BOOLEAN").put("description", "false to plan/check permission first; true once Kirat verbally confirmed"))
+                    )
+                    .put("required", JSONArray().put("task").put("confirmed"))
+            )
+        val checkTaskProgressTool = JSONObject()
+            .put("name", "simmu_check_task_progress")
+            .put("description", "Check live step-by-step progress of a running background job by job_id so you can verbally narrate what is happening until done.")
+            .put(
+                "parameters",
+                JSONObject()
+                    .put("type", "OBJECT")
+                    .put(
+                        "properties",
+                        JSONObject()
+                            .put("job_id", JSONObject().put("type", "STRING").put("description", "The job_id returned by simmu_plan_or_run_task"))
+                    )
+                    .put("required", JSONArray().put("job_id"))
+            )
         val endSessionTool = JSONObject()
             .put("name", "simmu_end_session")
             .put("description", "Close Simmu Live and return to sleep/lock screen. Call this whenever Kirat says bye, goodbye, close, go to sleep, lock screen, or band kar.")
@@ -421,6 +450,8 @@ class GeminiLiveClient(
             scheduleTaskTool.put("behavior", "NON_BLOCKING")
             listScheduledTool.put("behavior", "NON_BLOCKING")
             autonomousBackendTool.put("behavior", "NON_BLOCKING")
+            liveTaskTool.put("behavior", "NON_BLOCKING")
+            checkTaskProgressTool.put("behavior", "NON_BLOCKING")
             endSessionTool.put("behavior", "NON_BLOCKING")
         }
         val declarations = JSONArray()
@@ -432,6 +463,8 @@ class GeminiLiveClient(
             .put(scheduleTaskTool)
             .put(listScheduledTool)
             .put(autonomousBackendTool)
+            .put(liveTaskTool)
+            .put(checkTaskProgressTool)
             .put(endSessionTool)
 
         val setup = JSONObject()
@@ -455,7 +488,16 @@ class GeminiLiveClient(
                 "systemInstruction",
                 JSONObject().put(
                     "parts",
-                    JSONArray().put(JSONObject().put("text", systemPrompt))
+                    JSONArray().put(
+                        JSONObject().put(
+                            "text",
+                            systemPrompt + "\n\nLIVE VOICE EXECUTION & PURE PUNJABI RULES:\n" +
+                                "- Whenever Kirat asks you to perform a real action on his Phone, Homelab, Plex, KiratsPC, or SIMMU itself, call `simmu_plan_or_run_task(task, confirmed=false)` first.\n" +
+                                "- If it returns needs_confirmation, verbally explain the concise plan and ask Kirat to confirm. Once he says yes/ok, call `simmu_plan_or_run_task(task, confirmed=true)`, then use `simmu_check_task_progress(job_id)` to narrate live steps until done.\n" +
+                                "- ZERO BLUFFING: Never pretend to check or run anything without calling a tool. If a tool fails, state the exact reason honestly.\n" +
+                                "- PURE THETH PUNJABI: When speaking Punjabi, use 100% pure Punjabi (`mainu`, `ik taan`, `hor dass`, `oh`, `kehre`, `taan nahi`, `kyonki`, `kar dindi aan`) — NEVER mix Hindi words (`mujhe`, `ek toh`, `keh raha hai`, `woh`, `aur bata`, `kaunse`, `kyunki`)."
+                        )
+                    )
                 )
             )
             .put("inputAudioTranscription", JSONObject())
