@@ -73,26 +73,51 @@ def _normalize_bridge_url(raw_url: str) -> str:
 
 
 def kiratspc_call(tool: str, args: dict[str, Any] | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
-    """Call the live Simmu Desktop Rust daemon on KiratsPC directly (< 1s)."""
-    url = _normalize_bridge_url(os.environ.get("SIMMU_WINDOWS_BRIDGE_URL", WINDOWS_BRIDGE_URL))
+    """Call the live Simmu Desktop Rust daemon on KiratsPC directly (< 1s).
+
+    Sends both (tool/args) and (name/arguments) keys for compatibility and
+    automatically retries alternate routes (/call, /v1/tools/{tool}) if /v1/call returns 404.
+    """
+    raw_base = os.environ.get("SIMMU_WINDOWS_BRIDGE_URL", WINDOWS_BRIDGE_URL).strip().rstrip("/")
+    base = raw_base[:-len("/v1/call")] if raw_base.endswith("/v1/call") else raw_base
+    candidate_urls = [
+        f"{base}/v1/call",
+        f"{base}/call",
+        f"{base}/api/call",
+        f"{base}/v1/tools/{tool}",
+    ]
     token = _read_windows_token(conn)
-    headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "SIMMU-MCP/1.3"}
+    headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "SIMMU-MCP/1.4"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    payload = json.dumps({"tool": tool, "args": args or {}}).encode("utf-8")
-    req = Request(url, data=payload, method="POST", headers=headers)
-    try:
-        with urlopen(req, timeout=8) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            data = json.loads(raw) if raw.strip() else {}
-            return {"ok": True, "tool": tool, "data": data}
-    except HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
-        return {"ok": False, "tool": tool, "status": exc.code, "error": body[:300]}
-    except URLError as exc:
-        return {"ok": False, "tool": tool, "error": f"KiratsPC daemon unreachable: {exc.reason}"}
-    except Exception as exc:
-        return {"ok": False, "tool": tool, "error": str(exc)}
+    clean_args = args or {}
+    payload = json.dumps({
+        "tool": tool,
+        "name": tool,
+        "args": clean_args,
+        "arguments": clean_args,
+    }).encode("utf-8")
+
+    last_err: dict[str, Any] = {"ok": False, "tool": tool, "error": "KiratsPC bridge call failed"}
+    for url in candidate_urls:
+        req = Request(url, data=payload, method="POST", headers=headers)
+        try:
+            with urlopen(req, timeout=8) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                data = json.loads(raw) if raw.strip() else {}
+                ok_flag = bool(data.get("ok", True)) if isinstance(data, dict) else True
+                return {"ok": ok_flag, "tool": tool, "endpoint": url, "data": data, "error": "" if ok_flag else str(data.get("error", ""))}
+        except HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+            last_err = {"ok": False, "tool": tool, "status": exc.code, "endpoint": url, "error": body[:300]}
+            if exc.code == 404:
+                continue
+            return last_err
+        except URLError as exc:
+            return {"ok": False, "tool": tool, "error": f"KiratsPC daemon unreachable: {exc.reason}"}
+        except Exception as exc:
+            return {"ok": False, "tool": tool, "error": str(exc)}
+    return last_err
 
 
 def plan_and_execute_kiratspc_nl(message: str, conn: sqlite3.Connection | None = None) -> dict[str, Any] | None:

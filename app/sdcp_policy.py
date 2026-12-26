@@ -310,6 +310,7 @@ GUARDED_TOOLS = frozenset({
     "github_push",
     "code_sandbox_run",
     "homelab_docker_restart",
+    "kiratspc_power_action",
     "tv_reboot",
     "pc.restart",
     "pc.shutdown",
@@ -335,6 +336,14 @@ def classify_tool_tier(tool_name: str, args: dict | None = None) -> tuple[str, s
         return (
             "guarded",
             f"Tool '{tool_name}' performs an external, mutating, or high-impact action and requires user approval.",
+        )
+    if tool_name.startswith("composio_") and any(
+        w in tool_name.lower()
+        for w in ("send", "delete", "create", "update", "post", "write", "remove", "trash", "move", "upload", "modify", "reply", "forward", "merge", "push")
+    ):
+        return (
+            "guarded",
+            f"Composio write tool '{tool_name}' performs an external mutating action and requires user approval.",
         )
     return ("autonomous", "Read-only or safe local autonomous action.")
 

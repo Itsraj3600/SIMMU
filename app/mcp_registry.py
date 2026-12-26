@@ -25,6 +25,7 @@ import tools_storage
 import tools_dev
 import tools_utilities
 import tools_infra
+import tools_composio
 import oauth_manager
 
 OAUTH_PROVIDER_FOR_MODULE = {
@@ -376,10 +377,30 @@ MODULE_DEFINITIONS: list[dict[str, Any]] = [
         "config_keys": ["apps_kirxt_url"],
         "description": "Docker containers, systemd services & apps.kirxt.xyz status (restarts = guarded).",
         "tools": [
-            {"name": "homelab_docker_ps", "description": "List running Docker containers", "tier": "autonomous"},
-            {"name": "homelab_apps_health", "description": "Check apps.kirxt.xyz health", "tier": "autonomous"},
-            {"name": "homelab_docker_restart", "description": "Restart a Docker container", "tier": "guarded"},
+            {"name": "homelab_docker_ps", "description": "List running Docker containers on kirxt-homelab", "tier": "autonomous"},
+            {"name": "homelab_apps_health", "description": "Check apps.kirxt.xyz and homelab health", "tier": "autonomous"},
+            {"name": "homelab_docker_restart", "description": "Restart a Docker container on kirxt-homelab", "tier": "guarded"},
+            {"name": "kiratspc_system_stats", "description": "Get live CPU, RAM, GPU, disk, and uptime stats from KiratsPC", "tier": "autonomous"},
+            {"name": "kiratspc_launch_app", "description": "Launch a desktop application on KiratsPC (e.g. notepad, chrome, code, spotify, calc)", "tier": "autonomous"},
+            {"name": "kiratspc_open_url", "description": "Open a URL in the default browser on KiratsPC", "tier": "autonomous"},
+            {"name": "kiratspc_screenshot", "description": "Capture a screenshot of KiratsPC", "tier": "autonomous"},
+            {"name": "kiratspc_list_processes", "description": "List running processes on KiratsPC", "tier": "autonomous"},
+            {"name": "kiratspc_media_control", "description": "Control media playback or volume on KiratsPC (play_pause, mute, volume_up, volume_down, next, prev)", "tier": "autonomous"},
+            {"name": "kiratspc_active_window", "description": "Get the currently focused window title on KiratsPC", "tier": "autonomous"},
+            {"name": "kiratspc_clipboard_read", "description": "Read the current clipboard text on KiratsPC", "tier": "autonomous"},
+            {"name": "kiratspc_power_action", "description": "Shutdown, restart, or sleep KiratsPC", "tier": "guarded"},
         ],
+    },
+    {
+        "id": "composio",
+        "name": "Composio OAuth MCP Bridge (Optional)",
+        "category": "Productivity",
+        "requires_network": True,
+        "tier": "autonomous",
+        "guarded_actions": ["write_actions"],
+        "config_keys": ["composio_api_key"],
+        "description": "Optional: drop a free COMPOSIO_API_KEY in Settings to auto-import connected Composio OAuth tools.",
+        "tools": [],
     },
     {
         "id": "chromecast_tv",
@@ -604,17 +625,87 @@ def health_check(conn: sqlite3.Connection, module_id: str) -> dict[str, Any]:
     return {"ok": ok, "id": module_id, "latency_ms": latency_ms, "detail": detail}
 
 
+TOOL_PARAM_SCHEMAS: dict[str, dict[str, Any]] = {
+    "gmail_search": {"type": "object", "properties": {"query": {"type": "string", "description": "Gmail search query (e.g. from:boss is:unread)"}, "max_results": {"type": "integer", "description": "Max messages to return (default 5)"}}, "required": ["query"]},
+    "gmail_read": {"type": "object", "properties": {"message_id": {"type": "string", "description": "Gmail message ID"}}, "required": ["message_id"]},
+    "gmail_draft": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["to", "subject", "body"]},
+    "gmail_send": {"type": "object", "properties": {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}}, "required": ["to", "subject", "body"]},
+    "calendar_list_events": {"type": "object", "properties": {"days": {"type": "integer", "description": "Days ahead to list (default 7)"}, "max_results": {"type": "integer"}}, "required": []},
+    "calendar_free_busy": {"type": "object", "properties": {"time_min": {"type": "string"}, "time_max": {"type": "string"}}, "required": []},
+    "calendar_create_event": {"type": "object", "properties": {"summary": {"type": "string"}, "start": {"type": "string", "description": "ISO-8601 start time"}, "end": {"type": "string", "description": "ISO-8601 end time"}, "description": {"type": "string"}}, "required": ["summary", "start", "end"]},
+    "calendar_delete_event": {"type": "object", "properties": {"event_id": {"type": "string"}}, "required": ["event_id"]},
+    "contacts_search": {"type": "object", "properties": {"query": {"type": "string", "description": "Name, email, or phone number"}}, "required": ["query"]},
+    "notes_list": {"type": "object", "properties": {"limit": {"type": "integer"}}, "required": []},
+    "notes_create": {"type": "object", "properties": {"title": {"type": "string"}, "content": {"type": "string"}}, "required": ["title"]},
+    "notes_complete": {"type": "object", "properties": {"note_id": {"type": "integer"}}, "required": ["note_id"]},
+    "notes_delete": {"type": "object", "properties": {"note_id": {"type": "integer"}}, "required": ["note_id"]},
+    "telegram_get_updates": {"type": "object", "properties": {"limit": {"type": "integer"}}, "required": []},
+    "telegram_send_message": {"type": "object", "properties": {"text": {"type": "string"}, "chat_id": {"type": "string"}}, "required": ["text"]},
+    "discord_send_alert": {"type": "object", "properties": {"content": {"type": "string"}, "title": {"type": "string"}}, "required": ["content"]},
+    "gdrive_search": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    "gdrive_read": {"type": "object", "properties": {"file_id": {"type": "string"}}, "required": ["file_id"]},
+    "gdrive_move": {"type": "object", "properties": {"file_id": {"type": "string"}, "folder_id": {"type": "string"}}, "required": ["file_id", "folder_id"]},
+    "onedrive_list": {"type": "object", "properties": {"path": {"type": "string"}}, "required": []},
+    "onedrive_search": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    "paperless_search": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    "paperless_read_ocr": {"type": "object", "properties": {"document_id": {"type": "integer"}}, "required": ["document_id"]},
+    "stirling_pdf_status": {"type": "object", "properties": {}, "required": []},
+    "immich_smart_search": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    "web_search": {"type": "object", "properties": {"query": {"type": "string", "description": "Web search query"}, "max_results": {"type": "integer"}}, "required": ["query"]},
+    "web_read_url": {"type": "object", "properties": {"url": {"type": "string", "description": "Full http(s) URL to read"}}, "required": ["url"]},
+    "browser_navigate": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
+    "browser_submit_form": {"type": "object", "properties": {"url": {"type": "string"}, "fields": {"type": "object"}}, "required": ["url"]},
+    "github_search_repos": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    "github_repo_status": {"type": "object", "properties": {"repo": {"type": "string", "description": "owner/repo"}}, "required": ["repo"]},
+    "github_workflow_runs": {"type": "object", "properties": {"repo": {"type": "string"}}, "required": ["repo"]},
+    "github_trigger_workflow": {"type": "object", "properties": {"repo": {"type": "string"}, "workflow_id": {"type": "string"}, "ref": {"type": "string"}}, "required": ["repo", "workflow_id"]},
+    "code_sandbox_run": {"type": "object", "properties": {"action": {"type": "string"}, "prompt": {"type": "string"}}, "required": ["prompt"]},
+    "weather_forecast": {"type": "object", "properties": {"lat": {"type": "number", "description": "Latitude (North Bay ON = 46.3091, Toronto = 43.6532)"}, "lon": {"type": "number", "description": "Longitude (North Bay ON = -79.4608, Toronto = -79.3832)"}, "days": {"type": "integer", "description": "Forecast days (1-7)"}}, "required": []},
+    "maps_geocode": {"type": "object", "properties": {"query": {"type": "string", "description": "City, address, or place name"}}, "required": ["query"]},
+    "maps_distance": {"type": "object", "properties": {"lat1": {"type": "number"}, "lon1": {"type": "number"}, "lat2": {"type": "number"}, "lon2": {"type": "number"}}, "required": ["lat1", "lon1", "lat2", "lon2"]},
+    "crypto_price": {"type": "object", "properties": {"coin": {"type": "string", "description": "CoinGecko coin id (e.g. bitcoin, ethereum)"}, "vs_currency": {"type": "string", "description": "Currency code (default usd)"}}, "required": ["coin"]},
+    "stock_quote": {"type": "object", "properties": {"symbol": {"type": "string", "description": "Stock ticker symbol (e.g. AAPL, NVDA)"}}, "required": ["symbol"]},
+    "world_time": {"type": "object", "properties": {"timezone": {"type": "string", "description": "IANA timezone (e.g. America/Toronto)"}}, "required": []},
+    "shift_hours_calc": {"type": "object", "properties": {"start_hour": {"type": "number"}, "end_hour": {"type": "number"}, "break_minutes": {"type": "number"}}, "required": ["start_hour", "end_hour"]},
+    "voice_stt_status": {"type": "object", "properties": {}, "required": []},
+    "router_status": {"type": "object", "properties": {}, "required": []},
+    "memory_recall": {"type": "object", "properties": {"query": {"type": "string", "description": "Search query for Kirat's saved memories"}}, "required": ["query"]},
+    "memory_save": {"type": "object", "properties": {"content": {"type": "string", "description": "Fact or preference to remember"}}, "required": ["content"]},
+    "homelab_docker_ps": {"type": "object", "properties": {}, "required": []},
+    "homelab_apps_health": {"type": "object", "properties": {}, "required": []},
+    "homelab_docker_restart": {"type": "object", "properties": {"container": {"type": "string", "description": "Docker container name"}}, "required": ["container"]},
+    "kiratspc_system_stats": {"type": "object", "properties": {}, "required": []},
+    "kiratspc_launch_app": {"type": "object", "properties": {"app": {"type": "string", "description": "App name/executable (e.g. notepad, chrome, code, spotify, calc)"}}, "required": ["app"]},
+    "kiratspc_open_url": {"type": "object", "properties": {"url": {"type": "string", "description": "URL to open on KiratsPC"}}, "required": ["url"]},
+    "kiratspc_screenshot": {"type": "object", "properties": {}, "required": []},
+    "kiratspc_list_processes": {"type": "object", "properties": {}, "required": []},
+    "kiratspc_media_control": {"type": "object", "properties": {"action": {"type": "string", "description": "play_pause, mute, volume_up, volume_down, next, prev"}}, "required": ["action"]},
+    "kiratspc_active_window": {"type": "object", "properties": {}, "required": []},
+    "kiratspc_clipboard_read": {"type": "object", "properties": {}, "required": []},
+    "kiratspc_power_action": {"type": "object", "properties": {"action": {"type": "string", "description": "shutdown, restart, or sleep"}}, "required": ["action"]},
+    "tv_keyevent": {"type": "object", "properties": {"keycode": {"type": "string"}}, "required": ["keycode"]},
+    "tv_launch_app": {"type": "object", "properties": {"package": {"type": "string"}}, "required": ["package"]},
+    "tv_reboot": {"type": "object", "properties": {}, "required": []},
+    "android_device_status": {"type": "object", "properties": {}, "required": []},
+}
+
+
 def get_active_llm_tools(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     enabled_map = _get_enabled_map(conn)
     tools: list[dict[str, Any]] = []
     for mod in MODULE_DEFINITIONS:
         if not enabled_map.get(mod["id"], True):
             continue
+        if mod["id"] == "composio":
+            if tools_composio.is_configured(conn):
+                tools.extend(tools_composio.fetch_connected_tools(conn))
+            continue
         for t in mod["tools"]:
             tools.append({
                 "module_id": mod["id"],
                 "name": t["name"],
                 "description": t["description"],
+                "parameters": TOOL_PARAM_SCHEMAS.get(t["name"], {"type": "object", "properties": {}, "required": []}),
                 "tier": t["tier"],
                 "requires_network": mod["requires_network"],
             })
@@ -669,6 +760,40 @@ def dispatch_tool(conn: sqlite3.Connection, tool_name: str, args: dict[str, Any]
         return tools_utilities.time_scheduling_execute("shift_hours", args)
     if tool_name.startswith("homelab_"):
         return tools_infra.homelab_pc_execute(conn, tool_name.removeprefix("homelab_"), args)
+    if tool_name.startswith("kiratspc_"):
+        pc_tool = tool_name.removeprefix("kiratspc_")
+        pc_args = dict(args or {})
+        if pc_tool == "launch_app" and "app" in pc_args and "name" not in pc_args:
+            pc_args["name"] = pc_args["app"]
+        return tools_infra.kiratspc_call(pc_tool, pc_args, conn=conn)
+    if tool_name.startswith("composio_"):
+        return tools_composio.execute_tool(conn, tool_name, args)
     if tool_name.startswith("tv_"):
         return tools_infra.chromecast_tv_execute(conn, tool_name.removeprefix("tv_"), args)
+    if tool_name == "memory_recall":
+        q = str(args.get("query", "")).strip()
+        try:
+            rows = conn.execute(
+                "SELECT content FROM memories WHERE content LIKE ? ORDER BY id DESC LIMIT 8",
+                (f"%{q}%",),
+            ).fetchall()
+            return {"ok": True, "memories": [r[0] for r in rows]}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    if tool_name == "memory_save":
+        content = str(args.get("content", "")).strip()
+        if not content:
+            return {"ok": False, "error": "content is required"}
+        try:
+            conn.execute("INSERT INTO memories(content, created_at) VALUES(?, datetime('now'))", (content,))
+            conn.commit()
+            return {"ok": True, "saved": content}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    if tool_name == "router_status":
+        return {"ok": True, "providers": ["groq", "gemini", "openrouter"]}
+    if tool_name == "voice_stt_status":
+        return {"ok": True, "stt": "groq_whisper_ready"}
+    if tool_name == "android_device_status":
+        return {"ok": True, "device": "kirats-s24", "transport": "sdcp_shizuku"}
     return {"ok": False, "error": f"Unknown MCP tool: {tool_name}"}

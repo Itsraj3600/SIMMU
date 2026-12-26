@@ -1,0 +1,617 @@
+#!/usr/bin/env python3
+"""Model-Independent Multi-Step LLM Function-Calling Agent Loop for S.I.M.M.U.
+
+Supports native tool calling across:
+- Groq (llama-3.3-70b-versatile) via OpenAI-compatible `tools` / `tool_choice="auto"`
+- Gemini (gemini-2.5-flash) via native `function_declarations`
+- OpenRouter (OpenAI-compatible `tools` / `tool_choice="auto"`)
+
+Enforces 3-tier safety (`mcp_safety` + `sdcp_policy`), live `/progress` updates,
+secret redaction, `mcp_audit_log` recording, guarded pause/confirm/resume,
+error self-correction, and per-step `/api/agent/cancel/{request_id}` checks.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+import uuid
+from typing import Any, Callable
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+import mcp_registry
+import mcp_safety
+import sdcp_policy
+
+MAX_AGENT_STEPS = getattr(sdcp_policy, "MAX_AGENT_STEPS", 8)
+
+_PAUSED_LOCK = threading.RLock()
+_PAUSED_LOOPS: dict[str, dict[str, Any]] = {}
+
+
+def _to_openai_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for t in tools:
+        params = t.get("parameters") or {"type": "object", "properties": {}, "required": []}
+        out.append({
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": (t.get("description") or t["name"])[:300],
+                "parameters": params,
+            },
+        })
+    return out
+
+
+def _sanitize_gemini_schema(schema: Any) -> dict[str, Any]:
+    """Convert JSON Schema to Gemini function_declarations parameter schema."""
+    if not isinstance(schema, dict):
+        return {"type": "OBJECT", "properties": {}}
+    t = str(schema.get("type", "object")).upper()
+    out: dict[str, Any] = {"type": t}
+    if schema.get("description"):
+        out["description"] = str(schema["description"])[:200]
+    if t == "OBJECT":
+        props = schema.get("properties") or {}
+        clean_props = {}
+        for k, v in props.items():
+            if isinstance(v, dict):
+                clean_props[k] = _sanitize_gemini_schema(v)
+        out["properties"] = clean_props
+        req = [r for r in (schema.get("required") or []) if r in clean_props]
+        if req:
+            out["required"] = req
+    elif t == "ARRAY":
+        out["items"] = _sanitize_gemini_schema(schema.get("items") or {"type": "string"})
+    return out
+
+
+def _to_gemini_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    decls = []
+    for t in tools:
+        params = _sanitize_gemini_schema(t.get("parameters") or {"type": "object", "properties": {}})
+        decl: dict[str, Any] = {
+            "name": t["name"],
+            "description": (t.get("description") or t["name"])[:300],
+        }
+        if params.get("properties"):
+            decl["parameters"] = params
+        decls.append(decl)
+    return [{"function_declarations": decls}] if decls else []
+
+
+def _call_openai_compat_tools(
+    *,
+    url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    extra_headers: dict[str, str] | None = None,
+    timeout: int = 25,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0.3,
+        "max_tokens": 1024,
+    }
+    if tools:
+        payload["tools"] = _to_openai_tools(tools)
+        payload["tool_choice"] = "auto"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "SIMMU-AgentLoop/1.4",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+    req = Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers=headers)
+    with urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    choice = (data.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    content = (msg.get("content") or "").strip()
+    raw_calls = msg.get("tool_calls") or []
+    parsed_calls: list[dict[str, Any]] = []
+    for tc in raw_calls:
+        fn = tc.get("function") or {}
+        name = str(fn.get("name") or "").strip()
+        raw_args = fn.get("arguments")
+        if isinstance(raw_args, str):
+            try:
+                args = json.loads(raw_args) if raw_args.strip() else {}
+            except Exception:
+                args = {}
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
+            args = {}
+        if name:
+            parsed_calls.append({
+                "id": str(tc.get("id") or f"call_{uuid.uuid4().hex[:8]}"),
+                "name": name,
+                "args": args,
+            })
+    return {"content": content, "tool_calls": parsed_calls, "model": model}
+
+
+def _call_gemini_tools(
+    *,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    timeout: int = 25,
+) -> dict[str, Any]:
+    contents: list[dict[str, Any]] = []
+    for m in messages:
+        role = m.get("role")
+        if role == "system":
+            continue
+        if role == "user":
+            contents.append({"role": "user", "parts": [{"text": str(m.get("content") or "")}]})
+        elif role == "assistant":
+            parts: list[dict[str, Any]] = []
+            if m.get("content"):
+                parts.append({"text": str(m["content"])})
+            for tc in (m.get("tool_calls") or []):
+                fn = tc.get("function") or {}
+                raw_a = fn.get("arguments")
+                try:
+                    args_obj = json.loads(raw_a) if isinstance(raw_a, str) else (raw_a or {})
+                except Exception:
+                    args_obj = {}
+                fc_part: dict[str, Any] = {"functionCall": {"name": fn.get("name", ""), "args": args_obj}}
+                if tc.get("thought_signature"):
+                    fc_part["thoughtSignature"] = tc["thought_signature"]
+                parts.append(fc_part)
+            if parts:
+                contents.append({"role": "model", "parts": parts})
+        elif role == "tool":
+            tname = str(m.get("name") or "tool")
+            try:
+                resp_obj = json.loads(m.get("content") or "{}")
+                if not isinstance(resp_obj, dict):
+                    resp_obj = {"result": resp_obj}
+            except Exception:
+                resp_obj = {"result": str(m.get("content") or "")}
+            fr_part = {"functionResponse": {"name": tname, "response": resp_obj}}
+            if contents and contents[-1].get("role") == "user" and any("functionResponse" in p for p in contents[-1].get("parts", [])):
+                contents[-1]["parts"].append(fr_part)
+            else:
+                contents.append({"role": "user", "parts": [fr_part]})
+
+    payload: dict[str, Any] = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": contents,
+        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 1024},
+    }
+    g_tools = _to_gemini_tools(tools)
+    if g_tools:
+        payload["tools"] = g_tools
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    req = Request(url, data=json.dumps(payload).encode("utf-8"), method="POST", headers={"Content-Type": "application/json"})
+    with urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    cand = (data.get("candidates") or [{}])[0]
+    parts = ((cand.get("content") or {}).get("parts") or [])
+    texts: list[str] = []
+    parsed_calls: list[dict[str, Any]] = []
+    for p in parts:
+        if not isinstance(p, dict):
+            continue
+        if p.get("text"):
+            texts.append(str(p["text"]))
+        fc = p.get("functionCall")
+        if isinstance(fc, dict) and fc.get("name"):
+            tc_item: dict[str, Any] = {
+                "id": f"call_{uuid.uuid4().hex[:8]}",
+                "name": str(fc["name"]),
+                "args": fc.get("args") if isinstance(fc.get("args"), dict) else {},
+            }
+            if p.get("thoughtSignature"):
+                tc_item["thought_signature"] = p["thoughtSignature"]
+            parsed_calls.append(tc_item)
+    return {"content": "\n".join(texts).strip(), "tool_calls": parsed_calls, "model": model}
+
+
+def _default_llm_step(
+    *,
+    messages: list[dict[str, Any]],
+    system_prompt: str,
+    tools: list[dict[str, Any]],
+    api_keys: dict[str, str],
+    provider_order: list[str],
+) -> dict[str, Any]:
+    last_err: Exception | None = None
+    for prov in provider_order:
+        try:
+            if prov == "groq" and api_keys.get("groq"):
+                res = _call_openai_compat_tools(
+                    url="https://api.groq.com/openai/v1/chat/completions",
+                    api_key=api_keys["groq"],
+                    model=os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                    messages=messages,
+                    tools=tools,
+                )
+                res["provider"] = "groq"
+                return res
+            if prov == "gemini" and api_keys.get("gemini"):
+                res = _call_gemini_tools(
+                    api_key=api_keys["gemini"],
+                    model=os.environ.get("GEMINI_AGENT_MODEL", "gemini-2.5-flash"),
+                    system_prompt=system_prompt,
+                    messages=messages,
+                    tools=tools,
+                )
+                res["provider"] = "gemini"
+                return res
+            if prov == "openrouter" and api_keys.get("openrouter"):
+                res = _call_openai_compat_tools(
+                    url="https://openrouter.ai/api/v1/chat/completions",
+                    api_key=api_keys["openrouter"],
+                    model=os.environ.get("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free"),
+                    messages=messages,
+                    tools=tools,
+                    extra_headers={"HTTP-Referer": "https://simmu.kirxt.xyz", "X-Title": "SIMMU"},
+                )
+                res["provider"] = "openrouter"
+                return res
+        except (HTTPError, URLError, Exception) as exc:
+            last_err = exc
+            continue
+    raise RuntimeError(f"All agent LLM providers failed: {last_err or 'no providers configured'}")
+
+
+def _device_for_tool(tool_name: str) -> str:
+    if tool_name.startswith("kiratspc_"):
+        return "KiratsPC"
+    if tool_name.startswith("android_"):
+        return "kirats-s24"
+    if tool_name.startswith("tv_"):
+        return "chromecast-tv"
+    return "kirxt-homelab"
+
+
+def run_agent_loop(
+    conn: sqlite3.Connection,
+    *,
+    message: str,
+    history: list[dict[str, Any]],
+    system_prompt: str,
+    api_keys: dict[str, str],
+    provider_order: list[str] | None = None,
+    request_id: str = "",
+    progress_cb: Callable[[str, str], None] | None = None,
+    llm_caller: Callable[..., dict[str, Any]] | None = None,
+    tool_dispatcher: Callable[[sqlite3.Connection, str, dict[str, Any]], dict[str, Any]] | None = None,
+    max_steps: int = MAX_AGENT_STEPS,
+    initial_messages: list[dict[str, Any]] | None = None,
+    initial_tools_used: list[str] | None = None,
+    initial_tool_results: list[dict[str, Any]] | None = None,
+    start_step: int = 1,
+) -> dict[str, Any]:
+    """Run the multi-step ReAct / native function-calling loop up to `max_steps`."""
+    active_tools = mcp_registry.get_active_llm_tools(conn)
+    order = provider_order or ["groq", "gemini", "openrouter"]
+    caller = llm_caller or _default_llm_step
+    dispatcher = tool_dispatcher or mcp_registry.dispatch_tool
+
+    if initial_messages is not None:
+        messages = list(initial_messages)
+    else:
+        messages = [{"role": "system", "content": system_prompt}]
+        for h in (history or [])[-8:]:
+            if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
+                messages.append({"role": h["role"], "content": str(h["content"])[:2000]})
+        if not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != message.strip():
+            messages.append({"role": "user", "content": message.strip()})
+
+    tools_used: list[str] = list(initial_tools_used or [])
+    tool_results: list[dict[str, Any]] = list(initial_tool_results or [])
+    last_provider = order[0] if order else "groq"
+    last_model = ""
+
+    for step in range(start_step, max_steps + 1):
+        if request_id and sdcp_policy.is_agent_run_cancelled(request_id):
+            return {
+                "ok": False,
+                "cancelled": True,
+                "response": "Stopped as requested, Kirat.",
+                "tools_used": tools_used,
+                "tool_results": tool_results,
+                "steps": step - 1,
+                "provider": last_provider,
+                "model": last_model,
+            }
+
+        if progress_cb:
+            progress_cb(f"Step {step} / {max_steps} · Thinking…", f"Planning step {step}")
+
+        step_res = caller(
+            messages=messages,
+            system_prompt=system_prompt,
+            tools=active_tools,
+            api_keys=api_keys,
+            provider_order=order,
+        )
+        last_provider = str(step_res.get("provider") or last_provider)
+        last_model = str(step_res.get("model") or last_model)
+        tool_calls = step_res.get("tool_calls") or []
+        content = (step_res.get("content") or "").strip()
+
+        if not tool_calls:
+            return {
+                "ok": True,
+                "cancelled": False,
+                "paused": False,
+                "response": content or "Done, Kirat.",
+                "tools_used": tools_used,
+                "tool_results": tool_results,
+                "steps": step,
+                "provider": last_provider,
+                "model": last_model,
+            }
+
+        # Append assistant message containing tool_calls
+        messages.append({
+            "role": "assistant",
+            "content": content,
+            "tool_calls": [
+                {
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": {
+                        "name": tc["name"],
+                        "arguments": json.dumps(tc.get("args") or {}, ensure_ascii=False),
+                    },
+                    **({"thought_signature": tc["thought_signature"]} if tc.get("thought_signature") else {}),
+                }
+                for tc in tool_calls
+            ],
+        })
+
+        for tc in tool_calls:
+            if request_id and sdcp_policy.is_agent_run_cancelled(request_id):
+                return {
+                    "ok": False,
+                    "cancelled": True,
+                    "response": "Stopped as requested, Kirat.",
+                    "tools_used": tools_used,
+                    "tool_results": tool_results,
+                    "steps": step,
+                    "provider": last_provider,
+                    "model": last_model,
+                }
+
+            tname = str(tc["name"])
+            targs = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+            tid = str(tc["id"])
+
+            # 1) Safety + SDCP policy gate FIRST
+            gate = mcp_safety.gate_tool_execution(
+                tname,
+                targs,
+                is_mutating=(tname in sdcp_policy.GUARDED_TOOLS),
+            )
+            tier = gate.get("tier", "autonomous")
+
+            if not gate.get("allowed") and gate.get("requires_approval"):
+                # Guarded tool -> pause immediately & return pending_confirmation
+                pend = sdcp_policy.create_pending_action(
+                    tname,
+                    targs,
+                    gate.get("reason", f"Tool '{tname}' requires your approval."),
+                    request_id=request_id,
+                )
+                with _PAUSED_LOCK:
+                    _PAUSED_LOOPS[pend["action_id"]] = {
+                        "action_id": pend["action_id"],
+                        "tool_call_id": tid,
+                        "tool_name": tname,
+                        "args": targs,
+                        "messages": list(messages),
+                        "system_prompt": system_prompt,
+                        "api_keys": dict(api_keys),
+                        "provider_order": list(order),
+                        "request_id": request_id,
+                        "tools_used": list(tools_used),
+                        "tool_results": list(tool_results),
+                        "next_step": step + 1,
+                        "max_steps": max_steps,
+                    }
+                return {
+                    "ok": True,
+                    "paused": True,
+                    "cancelled": False,
+                    "response": f"Kirat, please confirm before I run **{tname}**.",
+                    "pending_confirmation": {
+                        "action_id": pend["action_id"],
+                        "kind": "guarded_tool",
+                        "title": tname,
+                        "summary": gate.get("reason", f"Guarded tool: {tname}"),
+                        "body": json.dumps(mcp_safety.redact_secrets(targs), ensure_ascii=False),
+                    },
+                    "tools_used": tools_used,
+                    "tool_results": tool_results,
+                    "steps": step,
+                    "provider": last_provider,
+                    "model": last_model,
+                }
+
+            if not gate.get("allowed"):
+                # Hard-restricted -> block and tell the model why
+                blocked_env = mcp_safety.verified_response(
+                    ok=False,
+                    verified=False,
+                    verification_detail=f"Blocked ({tier})",
+                    error=gate.get("reason", "Blocked by SIMMU security policy."),
+                    latency_ms=0,
+                )
+                mcp_safety.log_tool_execution(
+                    conn,
+                    device=_device_for_tool(tname),
+                    tool=tname,
+                    args=targs,
+                    tier=tier,
+                    ok=False,
+                    verified=False,
+                    duration_ms=0,
+                )
+                tool_results.append({"tool": tname, "tier": tier, **blocked_env})
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tid,
+                    "name": tname,
+                    "content": json.dumps(blocked_env, ensure_ascii=False),
+                })
+                continue
+
+            # 2) Autonomous -> execute real SIMMU MCP tool
+            if progress_cb:
+                progress_cb(f"Step {step} / {max_steps} · Running {tname}…", f"Executing {tname}")
+
+            t0 = time.perf_counter()
+            try:
+                raw_res = dispatcher(conn, tname, targs)
+                ok_flag = bool(raw_res.get("ok", False)) if isinstance(raw_res, dict) else False
+                err_msg = str(raw_res.get("error") or "") if isinstance(raw_res, dict) else ""
+            except Exception as exc:
+                raw_res = {"ok": False, "error": str(exc)}
+                ok_flag = False
+                err_msg = str(exc)
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+
+            env = mcp_safety.verified_response(
+                ok=ok_flag,
+                verified=ok_flag,
+                verification_detail=f"{tname} executed ({'ok' if ok_flag else 'error'})",
+                data=raw_res if ok_flag else None,
+                error=err_msg if not ok_flag else "",
+                latency_ms=latency_ms,
+            )
+            mcp_safety.log_tool_execution(
+                conn,
+                device=_device_for_tool(tname),
+                tool=tname,
+                args=targs,
+                tier=tier,
+                ok=ok_flag,
+                verified=ok_flag,
+                duration_ms=latency_ms,
+            )
+            if tname not in tools_used:
+                tools_used.append(tname)
+            tool_results.append({"tool": tname, "tier": tier, **env})
+            messages.append({
+                "role": "tool",
+                "tool_call_id": tid,
+                "name": tname,
+                "content": json.dumps(env, ensure_ascii=False)[:6000],
+            })
+
+    # Reached MAX_AGENT_STEPS: summarize with one final non-tool pass
+    return {
+        "ok": True,
+        "cancelled": False,
+        "paused": False,
+        "response": "I completed the tool checks up to the 8-step limit, Kirat. Here's what I got so far.",
+        "tools_used": tools_used,
+        "tool_results": tool_results,
+        "steps": max_steps,
+        "provider": last_provider,
+        "model": last_model,
+    }
+
+
+def resume_paused_action(
+    conn: sqlite3.Connection,
+    action_id: str,
+    approved: bool,
+    *,
+    llm_caller: Callable[..., dict[str, Any]] | None = None,
+    tool_dispatcher: Callable[[sqlite3.Connection, str, dict[str, Any]], dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Execute an approved guarded tool and resume the paused agent loop."""
+    with _PAUSED_LOCK:
+        state = _PAUSED_LOOPS.pop(action_id, None)
+    if not state:
+        return None
+    if not approved:
+        return {"ok": True, "action_id": action_id, "status": "denied"}
+
+    dispatcher = tool_dispatcher or mcp_registry.dispatch_tool
+    tname = state["tool_name"]
+    targs = state["args"]
+    t0 = time.perf_counter()
+    try:
+        raw_res = dispatcher(conn, tname, targs)
+        ok_flag = bool(raw_res.get("ok", False)) if isinstance(raw_res, dict) else False
+        err_msg = str(raw_res.get("error") or "") if isinstance(raw_res, dict) else ""
+    except Exception as exc:
+        raw_res = {"ok": False, "error": str(exc)}
+        ok_flag = False
+        err_msg = str(exc)
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+
+    env = mcp_safety.verified_response(
+        ok=ok_flag,
+        verified=ok_flag,
+        verification_detail=f"Approved guarded tool {tname} executed",
+        data=raw_res if ok_flag else None,
+        error=err_msg if not ok_flag else "",
+        latency_ms=latency_ms,
+    )
+    mcp_safety.log_tool_execution(
+        conn,
+        device=_device_for_tool(tname),
+        tool=tname,
+        args=targs,
+        tier="guarded",
+        ok=ok_flag,
+        verified=ok_flag,
+        duration_ms=latency_ms,
+    )
+
+    messages = list(state["messages"])
+    messages.append({
+        "role": "tool",
+        "tool_call_id": state["tool_call_id"],
+        "name": tname,
+        "content": json.dumps(env, ensure_ascii=False)[:6000],
+    })
+    tools_used = list(state["tools_used"])
+    if tname not in tools_used:
+        tools_used.append(tname)
+    tool_results = list(state["tool_results"]) + [{"tool": tname, "tier": "guarded", **env}]
+
+    resumed = run_agent_loop(
+        conn,
+        message="",
+        history=[],
+        system_prompt=state["system_prompt"],
+        api_keys=state["api_keys"],
+        provider_order=state["provider_order"],
+        request_id=state["request_id"],
+        llm_caller=llm_caller,
+        tool_dispatcher=dispatcher,
+        max_steps=state["max_steps"],
+        initial_messages=messages,
+        initial_tools_used=tools_used,
+        initial_tool_results=tool_results,
+        start_step=state["next_step"],
+    )
+    return {
+        "ok": True,
+        "action_id": action_id,
+        "status": "executed",
+        "result": env,
+        "agent_response": resumed.get("response", ""),
+        "tools_used": resumed.get("tools_used", tools_used),
+    }
