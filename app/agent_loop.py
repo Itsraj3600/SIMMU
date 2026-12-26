@@ -35,8 +35,63 @@ SELF_BUILDER_SYSTEM_DIRECTIVE = (
     "1. NEVER tell Kirat to go build it elsewhere or on KiratsPC.\n"
     "2. Immediately call `self_plan_feature` (autonomous, read-only) to inspect the repo/hardware and draft a structured plan.\n"
     "3. Present the crisp 3-bullet `summary_for_kirat` and ask for 1-tap approval.\n"
-    "4. Once Kirat says go / approves, call `self_build_feature(plan_id=...)` (guarded) and track it to completion with CI Watch & Self-Heal."
+    "4. Once Kirat says go / approves, call `self_build_feature(plan_id=...)` (guarded) and track it to completion with CI Watch & Self-Heal.\n"
+    "5. STRICT ANTI-HALLUCINATION RULE: NEVER claim you ran `adb devices`, edited files, built code, or kicked off a background script/build unless a tool actually returned `ok: true` and a real `job_id`. If you only planned a feature, tell Kirat to tap Approve & Build (or reply yes/ok)."
 )
+
+_AFFIRMATIVE_BUILD_RE = __import__("re").compile(
+    r"^(ok+|okay|yes|yep|yeah|yup|go|go\s+ahead|run\s+it|do\s+it|start|start\s+it|build\s+it|krde|kar\s+de|chal|hanji|haan|approve|approved|proceed|sure|let'?s\s+go)[\s!.,]*$",
+    __import__("re").IGNORECASE,
+)
+
+
+def maybe_trigger_planned_build(
+    conn: sqlite3.Connection,
+    message: str,
+    conversation_id: str,
+) -> dict[str, Any] | None:
+    """Anti-hallucination fallback: if Kirat replies affirmatively in a conversation
+    with a recent 'planned' self_build_plans row, deterministically trigger self_build_feature.
+    """
+    if not conversation_id or not _AFFIRMATIVE_BUILD_RE.match((message or "").strip()):
+        return None
+    try:
+        row = conn.execute(
+            """
+            SELECT plan_id, title, scope, created_at
+            FROM self_build_plans
+            WHERE conversation_id = ? AND status = 'planned'
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (conversation_id,),
+        ).fetchone()
+    except Exception:
+        return None
+    if not row:
+        return None
+    plan_id, title, scope, created_at = row[0], row[1] or "SIMMU Feature", row[2] or "auto", float(row[3] or 0)
+    if (time.time() - created_at) > 7200:
+        return None
+    import self_builder
+    build_res = self_builder.self_build_feature(conn, plan_id=plan_id, conversation_id=conversation_id)
+    if not build_res.get("ok"):
+        return None
+    job_id = str(build_res.get("job_id") or "")
+    reply = (
+        f"Started building **{title}** (scope: `{scope}`).\n\n"
+        f"- **Job ID:** `{job_id}`\n"
+        f"- **Plan ID:** `{plan_id}`\n"
+        f"- Live progress steps will stream below as `kirxt-homelab` works, followed by automated tests & CI verification."
+    )
+    return {
+        "ok": True,
+        "plan_id": plan_id,
+        "job_id": job_id,
+        "live_job_id": job_id,
+        "title": title,
+        "response": reply,
+        "tools_used": ["self_build_feature"],
+    }
 
 _PAUSED_LOCK = threading.RLock()
 _PAUSED_LOOPS: dict[str, dict[str, Any]] = {}
@@ -421,6 +476,8 @@ def run_agent_loop(
 
     tools_used: list[str] = list(initial_tools_used or [])
     tool_results: list[dict[str, Any]] = list(initial_tool_results or [])
+    auto_pending_confirmation: dict[str, Any] | None = None
+    live_job_id: str = ""
     last_provider = order[0] if order else "groq"
     last_model = ""
 
@@ -453,7 +510,7 @@ def run_agent_loop(
         content = (step_res.get("content") or "").strip()
 
         if not tool_calls:
-            return {
+            out_final: dict[str, Any] = {
                 "ok": True,
                 "cancelled": False,
                 "paused": False,
@@ -464,6 +521,11 @@ def run_agent_loop(
                 "provider": last_provider,
                 "model": last_model,
             }
+            if auto_pending_confirmation is not None:
+                out_final["pending_confirmation"] = auto_pending_confirmation
+            if live_job_id:
+                out_final["live_job_id"] = live_job_id
+            return out_final
 
         # Append assistant message containing tool_calls
         messages.append({
@@ -623,6 +685,47 @@ def run_agent_loop(
             if tname not in tools_used:
                 tools_used.append(tname)
             tool_results.append({"tool": tname, "tier": tier, **env})
+            if ok_flag and isinstance(raw_res, dict):
+                if raw_res.get("job_id"):
+                    live_job_id = str(raw_res["job_id"])
+                if tname == "self_plan_feature" and raw_res.get("plan_id"):
+                    _plan_id = str(raw_res["plan_id"])
+                    _plan_title = str(raw_res.get("title") or "SIMMU Feature").strip()
+                    _plan_scope = str(raw_res.get("scope") or "auto").strip()
+                    _plan_summary = str(raw_res.get("summary_for_kirat") or "").strip()
+                    _pend = sdcp_policy.create_pending_action(
+                        "self_build_feature",
+                        {"plan_id": _plan_id},
+                        f"Approve & Build: {_plan_title} (scope: {_plan_scope})",
+                        request_id=request_id,
+                    )
+                    with _PAUSED_LOCK:
+                        _PAUSED_LOOPS[_pend["action_id"]] = {
+                            "action_id": _pend["action_id"],
+                            "tool_call_id": f"auto_build_{_plan_id}",
+                            "tool_name": "self_build_feature",
+                            "args": {"plan_id": _plan_id},
+                            "messages": list(messages),
+                            "system_prompt": effective_system_prompt,
+                            "api_keys": dict(api_keys),
+                            "provider_order": list(order),
+                            "request_id": request_id,
+                            "conversation_id": conversation_id,
+                            "tools_used": list(tools_used),
+                            "tool_results": list(tool_results),
+                            "next_step": step + 1,
+                            "max_steps": max_steps,
+                        }
+                    auto_pending_confirmation = {
+                        "action_id": _pend["action_id"],
+                        "kind": "guarded_tool",
+                        "title": f"Build: {_plan_title}",
+                        "summary": (
+                            f"Scope: {_plan_scope}. Applies planned changes, runs automated tests, "
+                            "and watches GitHub Actions CI with self-heal safeguards."
+                        ),
+                        "body": f"{_plan_summary}\n\nPlan ID: {_plan_id}".strip(),
+                    }
             messages.append({
                 "role": "tool",
                 "tool_call_id": tid,
@@ -732,6 +835,13 @@ def resume_paused_action(
         "conversation_id": state.get("conversation_id", ""),
         "tools_used": resumed.get("tools_used", tools_used),
     }
+    _job_id = ""
+    if isinstance(raw_res, dict) and raw_res.get("job_id"):
+        _job_id = str(raw_res["job_id"])
+    elif resumed.get("live_job_id"):
+        _job_id = str(resumed["live_job_id"])
+    if _job_id:
+        out["live_job_id"] = _job_id
     if resumed.get("paused") and resumed.get("pending_confirmation"):
         out["paused"] = True
         out["pending_confirmation"] = resumed["pending_confirmation"]

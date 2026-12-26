@@ -454,6 +454,19 @@ def _ci_watch_and_self_heal(
     initial_run = _fetch_github_latest_run(github_token)
     if initial_run and initial_run.get("id"):
         seen_run_ids.add(int(initial_run["id"]))
+    ci_watch_logged = False
+
+    def _push_ci_step(step_title: str, detail: str = "", status: str = "done") -> None:
+        if not db_path or db_path == ":memory:":
+            return
+        try:
+            c = sqlite3.connect(db_path, timeout=10)
+            try:
+                antigravity_orchestrator.add_job_step(c, current_job_id, "ci", step_title, detail=detail, status=status)
+            finally:
+                c.close()
+        except Exception:
+            pass
 
     while time.time() < deadline:
         time.sleep(CI_POLL_INTERVAL_SECONDS)
@@ -480,6 +493,9 @@ def _ci_watch_and_self_heal(
             return
 
         # Job is done -> poll GitHub Actions for a new run
+        if not ci_watch_logged:
+            _push_ci_step("Watching GitHub Actions…", f"Monitoring CI for {title}", status="running")
+            ci_watch_logged = True
         run = _fetch_github_latest_run(github_token)
         if not run or not run.get("id"):
             continue
@@ -491,6 +507,7 @@ def _ci_watch_and_self_heal(
 
         conclusion = str(run.get("conclusion") or "")
         if conclusion == "success":
+            _push_ci_step(f"CI run #{run_id} passed", "GitHub Actions build & checks succeeded", status="done")
             _report_final_status(
                 db_path, plan_id, title, conversation_id, True,
                 f"Build & GitHub Actions CI passed (run #{run_id}).",
@@ -500,6 +517,7 @@ def _ci_watch_and_self_heal(
         # CI failed -> self-heal up to MAX_CI_RETRIES
         seen_run_ids.add(run_id)
         if retries >= MAX_CI_RETRIES:
+            _push_ci_step(f"CI run #{run_id} failed", f"Stopped after {MAX_CI_RETRIES} auto-heal retries", status="failed")
             _report_final_status(
                 db_path, plan_id, title, conversation_id, False,
                 f"GitHub Actions CI failed (run #{run_id}, conclusion={conclusion}) after {MAX_CI_RETRIES} auto-heal retries.",
@@ -507,6 +525,7 @@ def _ci_watch_and_self_heal(
             return
 
         retries += 1
+        _push_ci_step(f"CI failed — dispatching auto-fix #{retries}", f"Run #{run_id} ({conclusion})", status="failed")
         fail_details = _fetch_github_failed_jobs(run_id, github_token)
         fix_prompt = (
             f"SIMMU SELF-HEAL (Attempt {retries}/{MAX_CI_RETRIES}) for '{title}':\n"

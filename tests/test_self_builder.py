@@ -296,6 +296,104 @@ class TestSelfBuilder(unittest.TestCase):
         self.assertEqual(updated, 1)
         self.assertEqual(proactive_engine.list_unseen_notifications(self.conn, limit=10), [])
 
+    def test_auto_attach_approve_card_after_self_plan_feature(self) -> None:
+        calls = {"n": 0}
+
+        def fake_llm(messages, system_prompt, tools, api_keys, provider_order):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "tc_plan_1",
+                            "name": "self_plan_feature",
+                            "args": {"feature_request": "Add live timeline card", "scope": "fullstack"},
+                        }
+                    ],
+                    "provider": "gemini",
+                    "model": "gemini-2.5-flash",
+                }
+            return {
+                "content": "Here is the plan — tap Approve & Build to start!",
+                "tool_calls": [],
+                "provider": "gemini",
+                "model": "gemini-2.5-flash",
+            }
+
+        def fake_dispatch(conn, name, args):
+            self.assertEqual(name, "self_plan_feature")
+            return self_builder.self_plan_feature(
+                conn,
+                args["feature_request"],
+                scope=args.get("scope", "auto"),
+                conversation_id="conv_plan_auto",
+                llm_architect=lambda *_: {
+                    "title": "Live Timeline Card",
+                    "summary_for_kirat": "• Streams live steps\n• Collapsible AMOLED card",
+                    "technical_spec": "Add steps table and Compose card.",
+                    "test_plan": "Run unittest",
+                },
+            )
+
+        res = agent_loop.run_agent_loop(
+            self.conn,
+            message="Add a live timeline card",
+            history=[],
+            system_prompt="You are SIMMU.",
+            api_keys={"gemini": "fake"},
+            conversation_id="conv_plan_auto",
+            llm_caller=fake_llm,
+            tool_dispatcher=fake_dispatch,
+        )
+        self.assertTrue(res["ok"])
+        self.assertIn("pending_confirmation", res)
+        pc = res["pending_confirmation"]
+        self.assertEqual(pc["kind"], "guarded_tool")
+        self.assertIn("Build: Live Timeline Card", pc["title"])
+        self.assertIn("Plan ID:", pc["body"])
+
+    def test_affirmative_reply_triggers_real_self_build(self) -> None:
+        antigravity_orchestrator.init_db(self.conn)
+        plan = self_builder.self_plan_feature(
+            self.conn,
+            "Add OnePlus ADB bridge",
+            scope="hardware",
+            conversation_id="conv_affirm_1",
+            llm_architect=lambda *_: None,
+        )
+        self.assertTrue(plan["ok"])
+        # Non-affirmative does not trigger
+        self.assertIsNone(agent_loop.maybe_trigger_planned_build(self.conn, "tell me more", "conv_affirm_1"))
+        # Affirmative ("okk") triggers real build & returns real job_id
+        triggered = agent_loop.maybe_trigger_planned_build(self.conn, "okk", "conv_affirm_1")
+        self.assertIsNotNone(triggered)
+        assert triggered is not None
+        self.assertTrue(triggered["ok"])
+        self.assertTrue(bool(triggered["live_job_id"]))
+        self.assertEqual(triggered["plan_id"], plan["plan_id"])
+
+    def test_antigravity_job_steps_timeline(self) -> None:
+        antigravity_orchestrator.init_db(self.conn)
+        job = antigravity_orchestrator.create_job(
+            self.conn,
+            target="homelab",
+            title="Build Live Timeline",
+            prompt="Implement timeline",
+            conversation_id="conv_tl_1",
+        )
+        jid = job["job_id"]
+        antigravity_orchestrator.add_job_step(self.conn, jid, "analyze", "Analyzed server.py", status="done")
+        antigravity_orchestrator.add_job_step(self.conn, jid, "edit", "Edited agent_loop.py", diff_badge="+42 -3", status="done")
+        antigravity_orchestrator.add_job_step(self.conn, jid, "test", "Unit tests passed", status="done")
+
+        tl = antigravity_orchestrator.get_job_timeline(self.conn, jid)
+        self.assertTrue(tl["ok"])
+        self.assertEqual(tl["job_id"], jid)
+        self.assertEqual(tl["step_count"], 4)  # initial queued step + 3 added steps
+        self.assertEqual(tl["done_count"], 4)
+        self.assertEqual(tl["steps"][2]["diff_badge"], "+42 -3")
+
 
 if __name__ == "__main__":
     unittest.main()

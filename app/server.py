@@ -1668,6 +1668,21 @@ class Handler(BaseHTTPRequestHandler):
                     conn.close()
             self.send_json(200, {"accounts": accounts, "counts": counts})
             return
+        agy_steps_get_match = re.fullmatch(r"/api/antigravity/jobs/([A-Za-z0-9_-]+)/steps", path)
+        if agy_steps_get_match:
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            jid = agy_steps_get_match.group(1)
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    timeline = antigravity_orchestrator.get_job_timeline(conn, jid)
+                finally:
+                    conn.close()
+            self.send_json(200 if timeline.get("ok") else 404, timeline)
+            return
         if path == "/api/notifications/unseen":
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
@@ -2602,6 +2617,30 @@ class Handler(BaseHTTPRequestHandler):
                         conn.close()
                 self.send_json(200, {"ok": True, "action_id": target_id, "status": "executed", "result": exec_res})
                 return
+        agy_step_post_match = re.fullmatch(r"/api/antigravity/jobs/([A-Za-z0-9_-]+)/step", path)
+        if agy_step_post_match:
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            jid = agy_step_post_match.group(1)
+            body = self.read_json()
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    step_rec = antigravity_orchestrator.add_job_step(
+                        conn,
+                        jid,
+                        kind=str(body.get("kind") or "info"),
+                        title=str(body.get("title") or "Working…"),
+                        detail=str(body.get("detail") or ""),
+                        diff_badge=str(body.get("diff_badge") or ""),
+                        status=str(body.get("status") or "done"),
+                    )
+                finally:
+                    conn.close()
+            self.send_json(200, {"ok": True, "step": step_rec})
+            return
         if path == "/api/notifications/seen":
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
@@ -4416,34 +4455,71 @@ class Handler(BaseHTTPRequestHandler):
                         with DB_LOCK:
                             _ac = db_connect()
                             try:
-                                _agent_res = agent_loop.run_agent_loop(
-                                    _ac,
-                                    message=message.strip(),
-                                    history=history,
-                                    system_prompt=cloud_persona_prompt,
-                                    api_keys=_agent_keys,
-                                    provider_order=_agent_order,
-                                    request_id=request_id or "",
-                                    conversation_id=conversation_id,
-                                    progress_cb=(lambda s, d: wajo_fo_mcp.update_progress(request_id, s, d)) if request_id else None,
-                                )
+                                _auto_build = agent_loop.maybe_trigger_planned_build(_ac, message.strip(), conversation_id)
+                                if _auto_build:
+                                    _agent_res = None
+                                else:
+                                    _agent_res = agent_loop.run_agent_loop(
+                                        _ac,
+                                        message=message.strip(),
+                                        history=history,
+                                        system_prompt=cloud_persona_prompt,
+                                        api_keys=_agent_keys,
+                                        provider_order=_agent_order,
+                                        request_id=request_id or "",
+                                        conversation_id=conversation_id,
+                                        progress_cb=(lambda s, d: wajo_fo_mcp.update_progress(request_id, s, d)) if request_id else None,
+                                    )
                             finally:
                                 _ac.close()
+                        if _auto_build:
+                            save_message(conversation_id, "user", message.strip(), None, source_device=chat_source_device)
+                            save_message(conversation_id, "assistant", _auto_build["response"], "self-builder", source_device=chat_source_device)
+                            wajo_fo_mcp.finish_progress(request_id)
+                            self.send_json(200, {
+                                "conversation_id": conversation_id,
+                                "provider": "self_builder",
+                                "model": "self-builder",
+                                "response": _auto_build["response"],
+                                "live_job_id": _auto_build["live_job_id"],
+                                "tools_used": _auto_build.get("tools_used", ["self_build_feature"]),
+                                "route": "self_builder_auto_build",
+                                "persisted": True,
+                            })
+                            return
                         if _agent_res.get("tools_used"):
                             tools_used = list(tools_used) + [t for t in _agent_res["tools_used"] if t not in tools_used]
-                        if _agent_res.get("paused") and _agent_res.get("pending_confirmation"):
+                        if _agent_res.get("pending_confirmation"):
                             _p_ans = _agent_res.get("response") or "Kirat, please confirm this action."
                             save_message(conversation_id, "user", message.strip(), None, source_device=chat_source_device)
                             save_message(conversation_id, "assistant", _p_ans, _agent_res.get("model") or "agent-loop", source_device=chat_source_device)
                             wajo_fo_mcp.finish_progress(request_id)
-                            self.send_json(200, {
+                            _resp_payload = {
                                 "conversation_id": conversation_id,
                                 "provider": _agent_res.get("provider", "agent_loop"),
                                 "model": _agent_res.get("model", "agent-loop"),
                                 "response": _p_ans,
                                 "pending_confirmation": _agent_res["pending_confirmation"],
                                 "tools_used": tools_used,
-                                "route": "agent_loop_guarded_pause",
+                                "route": "agent_loop_guarded_pause" if _agent_res.get("paused") else "agent_loop_plan_confirm",
+                                "persisted": True,
+                            }
+                            if _agent_res.get("live_job_id"):
+                                _resp_payload["live_job_id"] = _agent_res["live_job_id"]
+                            self.send_json(200, _resp_payload)
+                            return
+                        if _agent_res.get("live_job_id") and _agent_res.get("ok") and _agent_res.get("response"):
+                            save_message(conversation_id, "user", message.strip(), None, source_device=chat_source_device)
+                            save_message(conversation_id, "assistant", _agent_res["response"], _agent_res.get("model") or "agent-loop", source_device=chat_source_device)
+                            wajo_fo_mcp.finish_progress(request_id)
+                            self.send_json(200, {
+                                "conversation_id": conversation_id,
+                                "provider": _agent_res.get("provider", "agent_loop"),
+                                "model": _agent_res.get("model", "agent-loop"),
+                                "response": _agent_res["response"],
+                                "live_job_id": _agent_res["live_job_id"],
+                                "tools_used": tools_used,
+                                "route": "simmu_agent_loop_live_job",
                                 "persisted": True,
                             })
                             return

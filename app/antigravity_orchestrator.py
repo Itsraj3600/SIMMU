@@ -176,6 +176,123 @@ def choose_target_machine(message: str) -> str:
     return "homelab"
 
 
+VALID_STEP_KINDS = ("analyze", "edit", "command", "test", "deploy", "ci", "info")
+VALID_STEP_STATUSES = ("running", "done", "failed")
+
+
+def _ensure_steps_table(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS antigravity_job_steps (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL,
+            seq INTEGER NOT NULL DEFAULT 1,
+            kind TEXT NOT NULL DEFAULT 'info',
+            title TEXT NOT NULL,
+            detail TEXT NOT NULL DEFAULT '',
+            diff_badge TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'done',
+            created_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agy_job_steps_job_seq ON antigravity_job_steps(job_id, seq, id)"
+    )
+
+
+def add_job_step(
+    conn: sqlite3.Connection,
+    job_id: str,
+    kind: str,
+    title: str,
+    detail: str = "",
+    diff_badge: str = "",
+    status: str = "done",
+) -> dict[str, Any]:
+    _ensure_steps_table(conn)
+    clean_kind = kind if kind in VALID_STEP_KINDS else "info"
+    clean_status = status if status in VALID_STEP_STATUSES else "done"
+    row = conn.execute(
+        "SELECT COALESCE(MAX(seq), 0) FROM antigravity_job_steps WHERE job_id = ?",
+        (job_id,),
+    ).fetchone()
+    next_seq = int(row[0] or 0) + 1
+    now = time.time()
+    cur = conn.execute(
+        """
+        INSERT INTO antigravity_job_steps(job_id, seq, kind, title, detail, diff_badge, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            job_id,
+            next_seq,
+            clean_kind,
+            str(title or "Working…")[:200],
+            str(detail or "")[:1000],
+            str(diff_badge or "")[:40],
+            clean_status,
+            now,
+        ),
+    )
+    conn.commit()
+    return {
+        "id": cur.lastrowid,
+        "job_id": job_id,
+        "seq": next_seq,
+        "kind": clean_kind,
+        "title": str(title or "Working…")[:200],
+        "detail": str(detail or "")[:1000],
+        "diff_badge": str(diff_badge or "")[:40],
+        "status": clean_status,
+        "created_at": now,
+    }
+
+
+def get_job_timeline(conn: sqlite3.Connection, job_id: str) -> dict[str, Any]:
+    _ensure_steps_table(conn)
+    job = get_job(conn, job_id)
+    if not job:
+        return {"ok": False, "error": "job_not_found", "job_id": job_id}
+    rows = conn.execute(
+        """
+        SELECT id, seq, kind, title, detail, diff_badge, status, created_at
+        FROM antigravity_job_steps
+        WHERE job_id = ?
+        ORDER BY seq ASC, id ASC
+        """,
+        (job_id,),
+    ).fetchall()
+    steps = [
+        {
+            "id": r[0],
+            "seq": int(r[1]),
+            "kind": r[2],
+            "title": r[3],
+            "detail": r[4] or "",
+            "diff_badge": r[5] or "",
+            "status": r[6],
+            "created_at": float(r[7]),
+        }
+        for r in rows
+    ]
+    now = time.time()
+    end_ts = job["updated_at"] if job["status"] in ("done", "failed") else now
+    elapsed_sec = max(0, int(end_ts - job["created_at"]))
+    done_count = sum(1 for s in steps if s["status"] == "done")
+    return {
+        "ok": True,
+        "job_id": job_id,
+        "title": job["title"],
+        "status": job["status"],
+        "elapsed_sec": elapsed_sec,
+        "step_count": len(steps),
+        "done_count": done_count,
+        "steps": steps,
+        "result_summary": job["result_summary"],
+    }
+
+
 def create_job(
     conn: sqlite3.Connection,
     target: str,
@@ -195,6 +312,11 @@ def create_job(
         (job_id, target, title[:120], prompt[:6000], status, now, now, (conversation_id or "")[:120], (request_id or "")[:120]),
     )
     conn.commit()
+    try:
+        host_label = "kirxt-homelab" if target == "homelab" else "KiratsPC"
+        add_job_step(conn, job_id, "info", f"Queued on {host_label}", detail=title[:200], status="done")
+    except Exception:
+        pass
     return {
         "job_id": job_id,
         "target": target,
