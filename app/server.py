@@ -1807,7 +1807,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         oauth_start_match = re.fullmatch(r"/api/oauth/(google|microsoft|github)/start", path)
         if oauth_start_match:
-            authorization = self.headers.get("Authorization", "")
+            authorization = self.headers.get("Authorization", "").strip()
+            q_token = (query.get("token") or [""])[0].strip()
+            if not authorization and q_token:
+                authorization = f"Bearer {q_token}"
             if not (auth_ok(authorization) or is_admin(authorization)):
                 self.send_json(401, {"error": "unauthorized"})
                 return
@@ -1823,6 +1826,32 @@ class Handler(BaseHTTPRequestHandler):
                         res = oauth_manager.build_github_auth_url(conn=conn)
                 finally:
                     conn.close()
+            fmt = (query.get("format") or [""])[0].strip().lower()
+            accept = (self.headers.get("Accept") or "").lower()
+            is_browser = fmt != "json" and ("text/html" in accept or bool(q_token))
+            target_url = str(res.get("url") or res.get("auth_url") or "").strip()
+            if is_browser:
+                if res.get("ok") and target_url:
+                    self.send_response(302)
+                    self.send_header("Location", target_url)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                err_txt = str(res.get("error") or f"{prov.title()} OAuth is not configured.")
+                html = (
+                    f"<!doctype html><html><body style='background:#0b0c10;color:#e5e7eb;font-family:sans-serif;padding:40px;max-width:640px;margin:0 auto'>"
+                    f"<h2 style='color:#f87171'>{prov.title()} Connect Setup Needed</h2>"
+                    f"<p>{err_txt}</p></body></html>"
+                )
+                data = html.encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             self.send_json(200, res)
             return
         oauth_cb_match = re.fullmatch(r"/api/oauth/(google|microsoft|github)/callback", path)
