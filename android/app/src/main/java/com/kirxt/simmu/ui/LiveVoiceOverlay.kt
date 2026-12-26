@@ -699,50 +699,135 @@ fun LiveVoiceOverlay(
                 }
             }
         } else {
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Animated Live Orb + Real-Time Waveform Bars
+            val isGraphite = SimmuThemeState.accentPreset == SimmuAccentPreset.GRAPHITE
+            val ringColor1 = if (isGraphite) Color(0xFFE2E8F0) else Color(0xFF3B82F6)
+            val ringColor2 = if (isGraphite) Color(0xFF93C5FD) else Color(0xFF8B5CF6)
+            val ringColor3 = if (isGraphite) Color(0xFFCBD5E1) else Color(0xFF22D3EE)
+            val auroraInf = rememberInfiniteTransition(label = "simmu-aurora-orb")
+            val breath by auroraInf.animateFloat(
+                initialValue = 0.92f,
+                targetValue = 1.08f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(2200, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "aurora-breath"
+            )
+            val phaseShift by auroraInf.animateFloat(
+                initialValue = 0f,
+                targetValue = (2.0 * PI).toFloat(),
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1800, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "aurora-phase"
+            )
+            val liveEnergy = if (muted) 0.08f else maxOf(0.18f, amplitude.coerceIn(0f, 1f))
+
+            // Luminous multi-layered animated aurora orb + 7 capsule visualizer bars
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(170.dp)
-                    .scale(if (muted) 0.94f else animatedScale)
-                    .background(
-                        Brush.radialGradient(listOf((if (muted) SimmuColors.TextMuted else accent).copy(alpha = 0.38f), Color.Transparent)),
-                        CircleShape
-                    )
+                    .size(220.dp)
                     .clickable {
                         liveClient?.interruptPlayback()
                         fallbackTts?.stop()
                     }
             ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val maxR = size.minDimension / 2f
+                    val ampBoost = liveEnergy * 18.dp.toPx()
+
+                    // Outer soft radial-gradient breathing ring
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(ringColor2.copy(alpha = 0.24f), ringColor3.copy(alpha = 0.08f), Color.Transparent),
+                            center = Offset(cx, cy),
+                            radius = maxR * breath + ampBoost
+                        ),
+                        radius = maxR * breath + ampBoost,
+                        center = Offset(cx, cy)
+                    )
+                    // Middle aurora ring
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(ringColor1.copy(alpha = 0.34f), ringColor2.copy(alpha = 0.14f), Color.Transparent),
+                            center = Offset(cx, cy),
+                            radius = maxR * 0.78f * (2f - breath) + ampBoost * 0.7f
+                        ),
+                        radius = maxR * 0.78f * (2f - breath) + ampBoost * 0.7f,
+                        center = Offset(cx, cy)
+                    )
+                    // Inner luminous core halo
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(ringColor3.copy(alpha = 0.42f), ringColor1.copy(alpha = 0.18f), Color.Transparent),
+                            center = Offset(cx, cy),
+                            radius = maxR * 0.56f + ampBoost * 0.4f
+                        ),
+                        radius = maxR * 0.56f + ampBoost * 0.4f,
+                        center = Offset(cx, cy)
+                    )
+                }
+
+                // Inner floating dark glass core with 7 smooth animated capsule bars
                 Surface(
                     shape = CircleShape,
-                    color = SimmuColors.Surface,
-                    border = BorderStroke(2.dp, if (muted) SimmuColors.TextMuted else accent),
-                    modifier = Modifier.size(116.dp)
+                    color = Color(0xFF0D1119).copy(alpha = 0.88f),
+                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.size(112.dp)
                 ) {
                     Row(
-                        Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                        Modifier.fillMaxSize().padding(horizontal = 20.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val multipliers = listOf(0.55f, 0.85f, 1.0f, 0.85f, 0.55f)
-                        multipliers.forEach { mult ->
+                        val weights = listOf(0.42f, 0.68f, 0.92f, 1.0f, 0.92f, 0.68f, 0.42f)
+                        weights.forEachIndexed { idx, w ->
+                            val wave = 0.5f + 0.5f * sin((phaseShift + idx * 0.65f).toDouble()).toFloat()
                             val barH by animateDpAsState(
-                                targetValue = if (muted) 8.dp else (10 + (amplitude * 44f * mult)).dp,
-                                animationSpec = tween(80),
-                                label = "bar"
+                                targetValue = if (muted) 6.dp else (8f + (liveEnergy * 38f + wave * 12f) * w).dp,
+                                animationSpec = tween(90),
+                                label = "auroraBar$idx"
                             )
                             Box(
                                 Modifier
-                                    .width(6.dp)
+                                    .width(4.5.dp)
                                     .height(barH)
-                                    .background(if (muted) SimmuColors.TextMuted else accent, RoundedCornerShape(50))
+                                    .background(
+                                        brush = Brush.verticalGradient(listOf(ringColor3, ringColor1)),
+                                        shape = RoundedCornerShape(50)
+                                    )
                             )
                         }
                     }
                 }
+            }
+
+            // Clean muted live status pill
+            val pillLabel = when {
+                muted -> "Muted"
+                statusLabel.contains("Speak", ignoreCase = true) -> "Simmu is speaking…"
+                statusLabel.contains("Connect", ignoreCase = true) || statusLabel.contains("Config", ignoreCase = true) -> "Connecting…"
+                else -> "Listening…"
+            }
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color(0xFF12161F),
+                border = BorderStroke(SimmuColors.HairlineWidth, SimmuColors.Border)
+            ) {
+                Text(
+                    text = pillLabel,
+                    color = SimmuColors.TextSecondary,
+                    fontFamily = PlusJakartaSans,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
             }
 
             Spacer(Modifier.height(12.dp))
@@ -760,8 +845,10 @@ fun LiveVoiceOverlay(
                             if (useNativeGemini) "Speak naturally — interrupt anytime. Simmu can also control your phone live."
                             else "Speak naturally in English, Punjabi, or Hindi.",
                             color = SimmuColors.TextMuted,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp)
+                            fontFamily = Manrope,
+                            fontSize = 13.5.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                         )
                     }
                 }
@@ -769,77 +856,98 @@ fun LiveVoiceOverlay(
                     val isUser = cap.speaker == "You"
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = if (isUser) SimmuColors.UserBubble else SimmuColors.Surface,
-                        border = if (isUser) null else BorderStroke(1.dp, SimmuColors.Border)
+                        border = BorderStroke(SimmuColors.HairlineWidth, SimmuColors.Border)
                     ) {
-                        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Text(cap.speaker, color = if (isUser) SimmuColors.AccentBlue else SimmuColors.TextMuted, fontSize = 10.sp)
-                            Text(cap.text, color = SimmuColors.TextPrimary, fontSize = 14.sp, lineHeight = 20.sp)
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Text(
+                                cap.speaker,
+                                color = if (isUser) SimmuColors.AccentBlue else SimmuColors.TextMuted,
+                                fontFamily = PlusJakartaSans,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(cap.text, color = SimmuColors.TextPrimary, fontFamily = Manrope, fontSize = 14.5.sp, lineHeight = 21.sp)
                         }
                     }
                 }
             }
         }
 
-        // Bottom Controls
-        Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+        // Centered Floating Dark Glass Pill Dock
+        Box(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp),
+            contentAlignment = Alignment.Center
         ) {
-            FilledIconButton(
-                onClick = {
-                    muted = !muted
-                    liveClient?.setMuted(muted)
-                },
-                modifier = Modifier.size(52.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = if (muted) SimmuColors.Warning else SimmuColors.SurfaceElevated,
-                    contentColor = if (muted) Color.Black else SimmuColors.TextPrimary
-                )
+            Surface(
+                shape = RoundedCornerShape(32.dp),
+                color = Color(0xFF12161F),
+                border = BorderStroke(SimmuColors.HairlineWidth, SimmuColors.Border)
             ) {
-                Icon(if (muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, contentDescription = "Mute")
-            }
-            if (useNativeGemini) {
-                FilledIconButton(
-                    onClick = {
-                        if (!cameraStreaming && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                        } else {
-                            cameraStreaming = !cameraStreaming
-                        }
-                    },
-                    modifier = Modifier.size(52.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = if (cameraStreaming) SimmuColors.AccentBlue else SimmuColors.SurfaceElevated,
-                        contentColor = Color.White
-                    )
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(if (cameraStreaming) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, contentDescription = "Toggle Live Camera")
-                }
-                if (cameraStreaming) {
                     FilledIconButton(
-                        onClick = { useFrontCamera = !useFrontCamera },
-                        modifier = Modifier.size(46.dp),
+                        onClick = {
+                            muted = !muted
+                            liveClient?.setMuted(muted)
+                        },
+                        modifier = Modifier.size(48.dp),
                         colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = SimmuColors.SurfaceElevated,
-                            contentColor = SimmuColors.TextPrimary
+                            containerColor = if (muted) SimmuColors.Warning.copy(alpha = 0.22f) else SimmuColors.SurfaceElevated,
+                            contentColor = if (muted) SimmuColors.Warning else SimmuColors.TextPrimary
                         )
                     ) {
-                        Icon(Icons.Rounded.Cameraswitch, contentDescription = "Flip Camera")
+                        Icon(if (muted) Icons.Rounded.MicOff else Icons.Rounded.Mic, contentDescription = "Mute")
+                    }
+                    if (useNativeGemini) {
+                        FilledIconButton(
+                            onClick = {
+                                if (!cameraStreaming && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                } else {
+                                    cameraStreaming = !cameraStreaming
+                                }
+                            },
+                            modifier = Modifier.size(48.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = if (cameraStreaming) SimmuColors.AccentBlue.copy(alpha = 0.24f) else SimmuColors.SurfaceElevated,
+                                contentColor = if (cameraStreaming) SimmuColors.AccentBlue else SimmuColors.TextPrimary
+                            )
+                        ) {
+                            Icon(if (cameraStreaming) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff, contentDescription = "Toggle Live Camera")
+                        }
+                        if (cameraStreaming) {
+                            FilledIconButton(
+                                onClick = { useFrontCamera = !useFrontCamera },
+                                modifier = Modifier.size(44.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = SimmuColors.SurfaceElevated,
+                                    contentColor = SimmuColors.TextPrimary
+                                )
+                            ) {
+                                Icon(Icons.Rounded.Cameraswitch, contentDescription = "Flip Camera")
+                            }
+                        }
+                    }
+                    FilledIconButton(
+                        onClick = {
+                            cameraStreaming = false
+                            onClose()
+                        },
+                        modifier = Modifier.size(50.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = Color(0xFFEF4444).copy(alpha = 0.22f),
+                            contentColor = Color(0xFFF87171)
+                        )
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "End Live")
                     }
                 }
-            }
-            FilledIconButton(
-                onClick = {
-                    cameraStreaming = false
-                    onClose()
-                },
-                modifier = Modifier.size(56.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = SimmuColors.Danger, contentColor = Color.White)
-            ) {
-                Icon(Icons.Rounded.Close, contentDescription = "End Live")
             }
         }
     }

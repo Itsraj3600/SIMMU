@@ -217,46 +217,48 @@ fun PermissionsApprovalsScreen(tokenStore: TokenStore) {
         }
         item {
             SimmuCard {
-                Text("Tier 1 · Auto-Execute (Safe & Routine)", color = SimmuColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Open apps, volume, flashlight, status checks, Docker/PC reads, and safe temp/cache cleanup without nagging.",
-                        color = SimmuColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 12.dp)
-                    )
-                    Switch(
-                        checked = riskPolicy.tier1AutoExecute,
-                        onCheckedChange = { updateRisk(riskPolicy.copy(tier1AutoExecute = it)) }
-                    )
-                }
-            }
-        }
-        item {
-            SimmuCard {
-                Text("Tier 2 · Impact Preview & 1-Tap Approval", color = SimmuColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Admin/sudo tasks, deleting Windows.old or old drivers, direct calls & SMS. Simmu explains the impact first — approve right in-app (no Google Authenticator).",
-                        color = SimmuColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 12.dp)
-                    )
-                    Switch(
-                        checked = riskPolicy.tier2ImpactApproval,
-                        onCheckedChange = { updateRisk(riskPolicy.copy(tier2ImpactApproval = it)) }
-                    )
-                }
-            }
-        }
-        item {
-            SimmuCard {
-                Text("Tier 3 · Hard Guard (Destructive / Irreversible)", color = SimmuColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Blocks wiping C:\\, deleting active OS/system folders, rm -rf /, or exposing Vault passwords.",
-                        color = SimmuColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 12.dp)
-                    )
-                    Switch(
-                        checked = riskPolicy.tier3HardGuard,
-                        onCheckedChange = { updateRisk(riskPolicy.copy(tier3HardGuard = it)) }
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Tier 1 · Auto-Execute (Safe & Routine)", color = SimmuColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Open apps, volume, flashlight, status checks, Docker/PC reads, and safe temp/cache cleanup without nagging.",
+                                color = SimmuColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 12.dp)
+                            )
+                            SimmuSwitch(
+                                checked = riskPolicy.tier1AutoExecute,
+                                onCheckedChange = { updateRisk(riskPolicy.copy(tier1AutoExecute = it)) }
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = SimmuColors.DividerWidth, color = SimmuColors.BorderSubtle)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Tier 2 · Impact Preview & 1-Tap Approval", color = SimmuColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Admin/sudo tasks, deleting Windows.old or old drivers, direct calls & SMS. Simmu explains the impact first — approve right in-app.",
+                                color = SimmuColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 12.dp)
+                            )
+                            SimmuSwitch(
+                                checked = riskPolicy.tier2ImpactApproval,
+                                onCheckedChange = { updateRisk(riskPolicy.copy(tier2ImpactApproval = it)) }
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = SimmuColors.DividerWidth, color = SimmuColors.BorderSubtle)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Tier 3 · Hard Guard (Destructive / Irreversible)", color = SimmuColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Blocks wiping C:\\, deleting active OS/system folders, rm -rf /, or exposing Vault passwords.",
+                                color = SimmuColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 12.dp)
+                            )
+                            SimmuSwitch(
+                                checked = riskPolicy.tier3HardGuard,
+                                onCheckedChange = { updateRisk(riskPolicy.copy(tier3HardGuard = it)) }
+                            )
+                        }
+                    }
                 }
             }
         }

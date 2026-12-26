@@ -44,6 +44,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -107,35 +110,51 @@ fun AiStudioSettingsSection() {
                 color = SimmuColors.TextSecondary,
                 fontSize = 12.sp
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SimmuAccentPreset.entries.forEach { preset ->
-                    FilterChip(
-                        selected = SimmuThemeState.accentPreset == preset,
-                        onClick = { SimmuThemeState.updateAccent(context, preset) },
-                        leadingIcon = {
-                            Box(
-                                Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(preset.accent)
-                            )
-                        },
-                        label = { Text(preset.label, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SimmuColors.AccentSoft,
-                            selectedLabelColor = SimmuColors.Accent,
-                            containerColor = SimmuColors.SurfaceElevated,
-                            labelColor = SimmuColors.TextSecondary
-                        )
-                    )
+            // Equal-width 2x2 Accent Theme swatch grid (zero horizontal clipping)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SimmuAccentPreset.entries.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowItems.forEach { preset ->
+                            val selected = SimmuThemeState.accentPreset == preset
+                            Surface(
+                                onClick = { SimmuThemeState.updateAccent(context, preset) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) preset.accent.copy(alpha = 0.14f) else SimmuColors.SurfaceElevated,
+                                border = BorderStroke(
+                                    if (selected) 1.dp else SimmuColors.HairlineWidth,
+                                    if (selected) preset.accent.copy(alpha = 0.5f) else SimmuColors.Border
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(preset.accent)
+                                    )
+                                    Text(
+                                        preset.label,
+                                        color = if (selected) SimmuColors.TextPrimary else SimmuColors.TextSecondary,
+                                        fontFamily = PlusJakartaSans,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            HorizontalDivider(color = SimmuColors.Border)
+            HorizontalDivider(thickness = SimmuColors.DividerWidth, color = SimmuColors.BorderSubtle)
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -154,13 +173,9 @@ fun AiStudioSettingsSection() {
                         fontSize = 12.sp
                     )
                 }
-                Switch(
+                SimmuSwitch(
                     checked = SimmuThemeState.pureOled,
-                    onCheckedChange = { SimmuThemeState.updatePureOled(context, it) },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = SimmuThemeState.accentPreset.onAccent,
-                        checkedTrackColor = SimmuColors.AccentBlue
-                    )
+                    onCheckedChange = { SimmuThemeState.updatePureOled(context, it) }
                 )
             }
         }
@@ -417,9 +432,9 @@ fun SimmuModelRouterSheet(
                             onDismiss()
                         },
                     shape = RoundedCornerShape(16.dp),
-                    color = if (isSelected) Color(0xFF161B26) else SimmuColors.Surface,
+                    color = if (isSelected) SimmuColors.AccentBlue.copy(alpha = 0.11f) else SimmuColors.Surface,
                     border = BorderStroke(
-                        1.dp,
+                        if (isSelected) 1.dp else SimmuColors.HairlineWidth,
                         if (isSelected) SimmuColors.AccentBlue.copy(alpha = 0.45f) else SimmuColors.Border
                     )
                 ) {

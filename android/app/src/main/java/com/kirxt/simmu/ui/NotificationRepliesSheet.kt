@@ -111,8 +111,17 @@ fun NotificationRepliesSheet(
                         )
                     }
                 }
-                IconButton(onClick = onDismissSheet) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = SimmuColors.TextSecondary)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (serverAlerts.isNotEmpty()) {
+                        TextButton(onClick = {
+                            serverAlerts.toList().forEach { onDismissServerAlert(it.id) }
+                        }) {
+                            Text("Clear all", color = SimmuColors.TextSecondary, fontSize = 12.5.sp)
+                        }
+                    }
+                    IconButton(onClick = onDismissSheet) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = SimmuColors.TextSecondary)
+                    }
                 }
             }
 

@@ -185,6 +185,11 @@ import com.kirxt.simmu.ui.AiStudioSettingsSection
 import com.kirxt.simmu.ui.SimmuAttachSheet
 import com.kirxt.simmu.ui.SimmuChatActionsSheet
 import com.kirxt.simmu.ui.SimmuColorScheme
+import androidx.compose.material.icons.rounded.Voicemail
+import com.kirxt.simmu.ui.SimmuMailScreen
+import com.kirxt.simmu.ui.SimmuSwitch
+import com.kirxt.simmu.ui.SimmuTypography
+import com.kirxt.simmu.ui.SimmuAccentPreset
 import com.kirxt.simmu.ui.SimmuModelRouterSheet
 import com.kirxt.simmu.ui.SimmuThemeState
 import com.kirxt.simmu.ui.SimmuColors
@@ -210,7 +215,7 @@ class MainActivity : ComponentActivity() {
         SimmuThemeState.load(applicationContext)
         offlineEngineRef = com.kirxt.simmu.offline.OfflineLlamaEngine.getInstance(applicationContext)
         setContent {
-            MaterialTheme(colorScheme = SimmuThemeState.colorScheme()) {
+            MaterialTheme(colorScheme = SimmuThemeState.colorScheme(), typography = SimmuTypography) {
                 SimmuHome(TokenStore(applicationContext), launchLiveTrigger.value)
             }
         }
@@ -253,6 +258,7 @@ class MainActivity : ComponentActivity() {
 private enum class SimmuScreen(val title: String) {
     Chat("Simmu"),
     Scheduled("Scheduled Tasks"),
+    SimmuMail("simmu-mail"),
     Captures("Captures"),
     Devices("Devices"),
     Permissions("Permissions"),
@@ -1139,6 +1145,14 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                     colors = drawerItemColors
                 )
                 NavigationDrawerItem(
+                    icon = { Icon(Icons.Rounded.Voicemail, contentDescription = null, modifier = Modifier.size(19.dp)) },
+                    label = { Text("Voicemail (simmu-mail)", fontSize = 13.sp) },
+                    selected = screen == SimmuScreen.SimmuMail,
+                    onClick = { dismissKeyboard(); screen = SimmuScreen.SimmuMail; scope.launch { drawerState.close() } },
+                    modifier = Modifier.padding(horizontal = 12.dp).height(44.dp),
+                    colors = drawerItemColors
+                )
+                NavigationDrawerItem(
                     icon = { Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(19.dp)) },
                     label = { Text("Captures (1h)", fontSize = 13.sp) },
                     selected = screen == SimmuScreen.Captures,
@@ -1338,6 +1352,7 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
 
             when (screen) {
                 SimmuScreen.Scheduled -> ScheduledTasksScreen()
+                SimmuScreen.SimmuMail -> SimmuMailScreen(tokenStore = tokenStore, onBack = { screen = SimmuScreen.Chat })
                 SimmuScreen.Captures -> CapturesScreen()
                 SimmuScreen.Devices -> DevicesScreen(tokenStore)
                 SimmuScreen.Permissions -> PermissionsApprovalsScreen(tokenStore)
@@ -1497,31 +1512,41 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                         ) {
                                             Surface(
                                                 onClick = { showLiveVoice = true },
-                                                modifier = Modifier.weight(1f).height(84.dp),
+                                                modifier = Modifier.weight(1f).height(94.dp),
                                                 shape = RoundedCornerShape(18.dp),
                                                 color = SimmuColors.Surface,
-                                                border = BorderStroke(1.dp, SimmuColors.Border)
+                                                border = BorderStroke(SimmuColors.HairlineWidth, SimmuColors.Border)
                                             ) {
                                                 Column(
                                                     Modifier.padding(14.dp),
                                                     verticalArrangement = Arrangement.SpaceBetween
                                                 ) {
-                                                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = SimmuColors.AccentBlue, modifier = Modifier.size(19.dp))
+                                                    Box(
+                                                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF3B82F6).copy(alpha = 0.14f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFF3B82F6), modifier = Modifier.size(19.dp))
+                                                    }
                                                     Text("Simmu Live Voice", color = SimmuColors.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                                                 }
                                             }
                                             Surface(
                                                 onClick = { sendMessage("Give me my morning briefing") },
-                                                modifier = Modifier.weight(1f).height(84.dp),
+                                                modifier = Modifier.weight(1f).height(94.dp),
                                                 shape = RoundedCornerShape(18.dp),
                                                 color = SimmuColors.Surface,
-                                                border = BorderStroke(1.dp, SimmuColors.Border)
+                                                border = BorderStroke(SimmuColors.HairlineWidth, SimmuColors.Border)
                                             ) {
                                                 Column(
                                                     Modifier.padding(14.dp),
                                                     verticalArrangement = Arrangement.SpaceBetween
                                                 ) {
-                                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = SimmuColors.Accent, modifier = Modifier.size(19.dp))
+                                                    Box(
+                                                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFFA855F7).copy(alpha = 0.14f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Color(0xFFA855F7), modifier = Modifier.size(19.dp))
+                                                    }
                                                     Text("Morning Briefing", color = SimmuColors.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                                                 }
                                             }
@@ -1532,25 +1557,30 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                         ) {
                                             Surface(
                                                 onClick = { sendMessage("Check my homelab status") },
-                                                modifier = Modifier.weight(1f).height(84.dp),
+                                                modifier = Modifier.weight(1f).height(94.dp),
                                                 shape = RoundedCornerShape(18.dp),
                                                 color = SimmuColors.Surface,
-                                                border = BorderStroke(1.dp, SimmuColors.Border)
+                                                border = BorderStroke(SimmuColors.HairlineWidth, SimmuColors.Border)
                                             ) {
                                                 Column(
                                                     Modifier.padding(14.dp),
                                                     verticalArrangement = Arrangement.SpaceBetween
                                                 ) {
-                                                    Icon(Icons.Rounded.Dns, contentDescription = null, tint = SimmuColors.Success, modifier = Modifier.size(19.dp))
+                                                    Box(
+                                                        modifier = Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF10B981).copy(alpha = 0.14f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(Icons.Rounded.Dns, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(19.dp))
+                                                    }
                                                     Text("Homelab Status", color = SimmuColors.TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
                                                 }
                                             }
                                             Surface(
                                                 onClick = { screen = SimmuScreen.Scheduled },
-                                                modifier = Modifier.weight(1f).height(84.dp),
+                                                modifier = Modifier.weight(1f).height(94.dp),
                                                 shape = RoundedCornerShape(18.dp),
                                                 color = SimmuColors.Surface,
-                                                border = BorderStroke(1.dp, SimmuColors.Border)
+                                                border = BorderStroke(SimmuColors.HairlineWidth, SimmuColors.Border)
                                             ) {
                                                 Column(
                                                     Modifier.padding(14.dp),
@@ -2238,15 +2268,26 @@ private fun SimmuHome(tokenStore: TokenStore, liveWakeTrigger: Int = 0) {
                                     }
 
                                     if (message.isBlank() && selectedAttachments.isEmpty()) {
-                                        FilledIconButton(
-                                            onClick = { showLiveVoice = true },
-                                            modifier = Modifier.size(40.dp),
-                                            colors = IconButtonDefaults.filledIconButtonColors(
-                                                containerColor = SimmuColors.AccentSoft,
-                                                contentColor = SimmuColors.Accent
-                                            )
+                                        val isGraphite = SimmuThemeState.accentPreset == SimmuAccentPreset.GRAPHITE
+                                        val orbBrush = if (isGraphite) {
+                                            Brush.linearGradient(listOf(Color(0xFFE2E8F0), Color(0xFF94A3B8)))
+                                        } else {
+                                            Brush.linearGradient(listOf(Color(0xFF3B82F6), Color(0xFF8B5CF6)))
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(orbBrush)
+                                                .clickable { showLiveVoice = true },
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(Icons.Rounded.GraphicEq, contentDescription = "Simmu Live Voice", modifier = Modifier.size(20.dp))
+                                            Icon(
+                                                Icons.Rounded.GraphicEq,
+                                                contentDescription = "Simmu Live Voice",
+                                                tint = if (isGraphite) Color(0xFF090B10) else Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
                                     } else {
                                         FilledIconButton(
@@ -2694,15 +2735,9 @@ private fun OneUiToggleRow(
             Spacer(Modifier.height(2.dp))
             Text(subtitle, color = SimmuColors.TextSecondary, fontSize = 12.sp, lineHeight = 16.sp)
         }
-        Switch(
+        SimmuSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = SimmuColors.Accent,
-                uncheckedThumbColor = SimmuColors.TextSecondary,
-                uncheckedTrackColor = SimmuColors.SurfaceElevated
-            )
+            onCheckedChange = onCheckedChange
         )
     }
 }
