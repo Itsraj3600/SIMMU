@@ -2,7 +2,6 @@ import { useState, useRef, useEffect } from "react";
 import {
   Send,
   Square,
-  Sparkles,
   Zap,
   Scale,
   Brain,
@@ -422,9 +421,11 @@ export function ChatView({
       <div className="flex-1 overflow-y-auto px-4 py-5 space-y-4">
         {messages.length === 0 && pendingLocal.length === 0 && (
           <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto">
-            <div className="w-12 h-12 rounded-2xl bg-[#090B0F] hairline flex items-center justify-center mb-4 shadow-[0_0_24px_rgba(59,130,246,0.2)]">
-              <Sparkles className="w-6 h-6 text-[var(--accent)]" />
-            </div>
+            <img
+              src="/simmu-avatar.png"
+              alt="Simmu"
+              className="w-16 h-16 rounded-2xl object-cover mb-4 hairline ring-1 ring-[var(--accent-border)] shadow-[0_0_28px_rgba(59,130,246,0.28)]"
+            />
             <h1 className="font-display text-lg font-semibold text-zinc-100 mb-1">
               Simmu 2.0 Desktop
             </h1>
@@ -523,16 +524,25 @@ export function ChatView({
                 </div>
               )}
 
-              <div
-                className={`px-4 py-3 rounded-2xl text-sm max-w-[85%] ${
-                  m.role === "user"
-                    ? "bg-[var(--accent)] text-white"
-                    : m.role === "system"
-                    ? "bg-[#090B0F] border border-amber-500/30 text-amber-200 text-xs"
-                    : "bg-[#090B0F] hairline text-zinc-100"
-                }`}
-              >
-                <RenderMarkdown text={m.content} />
+              <div className="flex items-start gap-2.5 max-w-[85%]">
+                {m.role === "assistant" && (
+                  <img
+                    src="/simmu-avatar.png"
+                    alt="Simmu"
+                    className="w-7 h-7 rounded-full object-cover shrink-0 mt-0.5 ring-1 ring-[var(--accent-border)]"
+                  />
+                )}
+                <div
+                  className={`px-4 py-3 rounded-2xl text-sm ${
+                    m.role === "user"
+                      ? "bg-[var(--accent)] text-white"
+                      : m.role === "system"
+                      ? "bg-[#090B0F] border border-amber-500/30 text-amber-200 text-xs"
+                      : "bg-[#090B0F] hairline text-zinc-100"
+                  }`}
+                >
+                  <RenderMarkdown text={m.content} />
+                </div>
               </div>
 
               {m.jobId && <LiveJobTimelineCard jobId={m.jobId} />}

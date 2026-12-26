@@ -7,7 +7,6 @@ import {
   VideoOff,
   X,
   Check,
-  Sparkles,
   Volume2,
   Send,
 } from "lucide-react";
@@ -248,7 +247,11 @@ export function SimmuLiveOverlay({ open, initialPhrase, onClose }: SimmuLiveOver
       {/* Top Bar */}
       <div className="w-full max-w-3xl flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <Sparkles className="w-4 h-4 text-[#60A5FA]" />
+          <img
+            src="/simmu-avatar.png"
+            alt="Simmu"
+            className="w-6 h-6 rounded-full object-cover ring-1 ring-[var(--accent-border)]"
+          />
           <span className="font-display text-sm font-semibold tracking-wide text-zinc-100">
             Simmu Live
           </span>

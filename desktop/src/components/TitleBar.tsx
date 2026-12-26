@@ -17,7 +17,11 @@ export function TitleBar({ daemon, wakeStatus, onToggleWake }: TitleBarProps) {
       className="h-10 bg-black hairline-b flex items-center justify-between px-3 select-none shrink-0"
     >
       <div className="flex items-center gap-2.5 pointer-events-none">
-        <div className="w-2.5 h-2.5 rounded-full bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]" />
+        <img
+          src="/simmu-avatar.png"
+          alt="Simmu"
+          className="w-5 h-5 rounded-full object-cover ring-1 ring-[var(--accent-border)]"
+        />
         <span className="font-display text-xs font-bold tracking-wider uppercase text-zinc-100">
           Simmu 2.0
         </span>
