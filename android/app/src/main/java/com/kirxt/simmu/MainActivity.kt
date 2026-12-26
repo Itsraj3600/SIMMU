@@ -881,7 +881,7 @@ private fun SimmuHome(
                     else -> ""
                 }
                 appendMessage(
-                    ChatLine("Simmu", result.text, meta, liveJobId = result.liveJobId),
+                    ChatLine("Simmu", result.text, meta, liveJobId = result.liveJobId, steps = result.steps),
                     activeServerConversationId
                 )
                 if (result.pendingConfirmation != null) {
@@ -1776,6 +1776,10 @@ private fun SimmuHome(
                                             fontSize = 15.5.sp,
                                             lineHeight = 24.sp
                                         )
+                                    }
+                                    if (line.steps.isNotEmpty()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        com.kirxt.simmu.ui.CollapsibleActionLog(steps = line.steps)
                                     }
                                     if (!line.liveJobId.isNullOrBlank()) {
                                         Spacer(Modifier.height(8.dp))

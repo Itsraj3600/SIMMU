@@ -11,7 +11,8 @@ data class ChatLine(
     val text: String,
     val meta: String = "",
     val timestampMs: Long = System.currentTimeMillis(),
-    val liveJobId: String? = null
+    val liveJobId: String? = null,
+    val steps: List<SimmuStep> = emptyList()
 )
 
 data class ChatSession(

@@ -294,89 +294,10 @@ fun PermissionsApprovalsScreen(tokenStore: TokenStore) {
                 }
             }
         }
-        item {
-            SimmuCard {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Tier 1 · Auto-Execute (Safe & Routine)", color = SimmuColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "Open apps, volume, flashlight, status checks, Docker/PC reads, and safe temp/cache cleanup without nagging.",
-                                color = SimmuColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 12.dp)
-                            )
-                            SimmuSwitch(
-                                checked = riskPolicy.tier1AutoExecute,
-                                onCheckedChange = { updateRisk(riskPolicy.copy(tier1AutoExecute = it)) }
-                            )
-                        }
-                    }
-                    HorizontalDivider(thickness = SimmuColors.DividerWidth, color = SimmuColors.BorderSubtle)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Tier 2 · Impact Preview & 1-Tap Approval", color = SimmuColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "Admin/sudo tasks, deleting Windows.old or old drivers, direct calls & SMS. Simmu explains the impact first — approve right in-app.",
-                                color = SimmuColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 12.dp)
-                            )
-                            SimmuSwitch(
-                                checked = riskPolicy.tier2ImpactApproval,
-                                onCheckedChange = { updateRisk(riskPolicy.copy(tier2ImpactApproval = it)) }
-                            )
-                        }
-                    }
-                    HorizontalDivider(thickness = SimmuColors.DividerWidth, color = SimmuColors.BorderSubtle)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Tier 3 · Hard Guard (Destructive / Irreversible)", color = SimmuColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "Blocks wiping C:\\, deleting active OS/system folders, rm -rf /, or exposing Vault passwords.",
-                                color = SimmuColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 12.dp)
-                            )
-                            SimmuSwitch(
-                                checked = riskPolicy.tier3HardGuard,
-                                onCheckedChange = { updateRisk(riskPolicy.copy(tier3HardGuard = it)) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
         if (loading) {
             item { CircularProgressIndicator(color = SimmuColors.Accent, modifier = Modifier.size(24.dp), strokeWidth = 2.dp) }
         }
         error?.let { item { StatusBanner(it, SimmuColors.Danger) } }
-
-        perms?.let { state ->
-            item {
-                SimmuCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = SimmuColors.AccentBlue, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Live Homelab Policy", color = SimmuColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatusPill(
-                            text = if (state.safeMode) "Safe Mode ON" else "Safe Mode OFF",
-                            color = if (state.safeMode) SimmuColors.Warning else SimmuColors.Success
-                        )
-                        StatusPill(
-                            text = if (state.lockdown) "LOCKDOWN" else "Normal",
-                            color = if (state.lockdown) SimmuColors.Danger else SimmuColors.Success
-                        )
-                    }
-                    Text("Enforcement: ${state.rawSummary}", color = SimmuColors.TextSecondary, fontSize = 12.sp)
-                    if (state.capabilities.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        state.capabilities.take(10).forEach { (id, enabled) ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(id, color = SimmuColors.TextSecondary, fontSize = 12.sp)
-                                Text(if (enabled) "Enabled" else "Off", color = if (enabled) SimmuColors.Success else SimmuColors.TextMuted, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        }
 
         item {
             Text("Pending & Recent Approvals", color = SimmuColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)

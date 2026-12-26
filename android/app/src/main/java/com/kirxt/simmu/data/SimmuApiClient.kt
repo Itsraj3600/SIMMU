@@ -373,7 +373,15 @@ object SimmuApiClient {
             val parsedSteps = mutableListOf<SimmuStep>()
             for (i in 0 until stepsArr.length()) {
                 val obj = stepsArr.optJSONObject(i) ?: continue
-                parsedSteps.add(SimmuStep(obj.optString("title", ""), obj.optString("status", "done")))
+                parsedSteps.add(
+                    SimmuStep(
+                        title = obj.optString("title", ""),
+                        status = obj.optString("status", "done"),
+                        toolName = obj.optString("tool_name", obj.optString("title", "")),
+                        tier = obj.optString("tier", "autonomous"),
+                        latencyMs = obj.optLong("latency_ms", 0L)
+                    )
+                )
             }
             val pendingObj = json.optJSONObject("pending_confirmation")
             val pendingAction = if (pendingObj != null && pendingObj.optString("action_id").isNotBlank()) {
