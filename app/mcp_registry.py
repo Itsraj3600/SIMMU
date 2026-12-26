@@ -469,9 +469,10 @@ def initialize(conn: sqlite3.Connection) -> None:
     )
     now = time.time()
     for mod in MODULE_DEFINITIONS:
+        default_enabled = 0 if mod["id"] in ("code_sandbox", "browser_automation") else 1
         conn.execute(
-            "INSERT OR IGNORE INTO mcp_module_state(module_id, enabled, updated_at) VALUES(?, 1, ?)",
-            (mod["id"], now),
+            "INSERT OR IGNORE INTO mcp_module_state(module_id, enabled, updated_at) VALUES(?, ?, ?)",
+            (mod["id"], default_enabled, now),
         )
     conn.commit()
 
@@ -491,6 +492,14 @@ def _has_secret(conn: sqlite3.Connection, key_name: str) -> bool:
         return True
     if os.environ.get(key_name.upper(), "").strip():
         return True
+    for base in ("/run/secrets", "/opt/homelab/secrets/simmu"):
+        p = os.path.join(base, key_name.lower())
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                if fh.read().strip():
+                    return True
+        except OSError:
+            pass
     return False
 
 
@@ -646,17 +655,70 @@ def health_check(conn: sqlite3.Connection, module_id: str) -> dict[str, Any]:
             ok = True
             detail = "Jina Reader (r.jina.ai) ready"
         elif module_id == "homelab_pc":
-            res = tools_infra.homelab_pc_execute(conn, "apps_health", {})
+            res = tools_infra.homelab_daemon_call("docker_ps", {}, conn=conn)
             ok = bool(res.get("ok"))
-            detail = f"apps.kirxt.xyz HTTP {res.get('status')}" if ok else str(res.get("error"))
-        else:
-            keys = mod.get("config_keys") or []
-            if keys and not any(_has_secret(conn, k) for k in keys):
-                ok = False
-                detail = f"Needs auth/config: {', '.join(keys)}"
-            else:
+            detail = f"kirxt-homelab daemon OK ({res.get('count', 0)} containers)" if ok else str(res.get("error"))
+        elif module_id == "stirling_pdf":
+            url = (
+                (conn.execute("SELECT secret_value FROM simmu_integrations WHERE key_name='stirling_pdf_url'").fetchone() or [""])[0]
+                or "http://host.docker.internal:8082"
+            ).rstrip("/")
+            req = Request(f"{url}/api/v1/info/status", headers={"User-Agent": "SIMMU-Health/1.4"})
+            with urlopen(req, timeout=5) as resp:
+                ok = 200 <= resp.status < 400
+                detail = f"Stirling-PDF HTTP {resp.status}"
+        elif module_id == "paperless_ngx":
+            url = (
+                (conn.execute("SELECT secret_value FROM simmu_integrations WHERE key_name='paperless_base_url'").fetchone() or [""])[0]
+                or "http://host.docker.internal:8010"
+            ).rstrip("/")
+            req = Request(f"{url}/api/", headers={"User-Agent": "SIMMU-Health/1.4"})
+            try:
+                with urlopen(req, timeout=5) as resp:
+                    ok = 200 <= resp.status < 400
+                    detail = f"Paperless-ngx HTTP {resp.status}"
+            except HTTPError as he:
+                ok = he.code in (401, 403)
+                detail = f"Paperless-ngx reachable (HTTP {he.code})"
+        elif module_id == "immich":
+            url = (
+                (conn.execute("SELECT secret_value FROM simmu_integrations WHERE key_name='immich_base_url'").fetchone() or [""])[0]
+                or "http://host.docker.internal:2283"
+            ).rstrip("/")
+            req = Request(f"{url}/api/server/ping", headers={"User-Agent": "SIMMU-Health/1.4"})
+            with urlopen(req, timeout=5) as resp:
+                ok = 200 <= resp.status < 400
+                detail = f"Immich HTTP {resp.status}"
+        elif module_id == "composio":
+            if tools_composio.is_configured(conn):
+                tks = tools_composio.get_connected_toolkits(conn)
                 ok = True
-                detail = f"{mod['name']} configured and ready"
+                detail = f"Composio v3 connected ({len(tks)} toolkits)"
+            else:
+                ok = False
+                detail = "Needs auth/config: composio_api_key"
+        elif module_id == "voice_stt":
+            ok = _has_secret(conn, "groq_api_key")
+            detail = "Groq Whisper STT ready" if ok else "Needs auth/config: groq_api_key"
+        elif module_id == "model_router":
+            ok = _has_secret(conn, "gemini_api_key") or _has_secret(conn, "groq_api_key")
+            detail = "Gemini + Groq router ready" if ok else "Needs auth/config: gemini_api_key/groq_api_key"
+        elif module_id == "web_search":
+            ok = _has_secret(conn, "tavily_api_key") or _has_secret(conn, "brave_api_key")
+            detail = "Web search key configured" if ok else "Needs auth/config: tavily_api_key or brave_api_key"
+        else:
+            composio_tks = tools_composio.get_connected_toolkits(conn) if tools_composio.is_configured(conn) else set()
+            if _is_covered_by_composio(module_id, composio_tks):
+                ok = True
+                detail = f"{mod['name']} connected via Composio"
+            else:
+                keys = mod.get("config_keys") or []
+                if keys and not any(_has_secret(conn, k) for k in keys):
+                    ok = False
+                    detail = f"Needs auth/config: {', '.join(keys)}"
+                else:
+                    ok = True
+                    detail = f"{mod['name']} configured and ready"
     except Exception as exc:
         ok = False
         detail = str(exc)

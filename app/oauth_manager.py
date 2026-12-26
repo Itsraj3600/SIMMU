@@ -122,8 +122,32 @@ def _base_callback_url() -> str:
 # ---------------------------------------------------------------------------
 # Google Multi-Account OAuth2
 # ---------------------------------------------------------------------------
-def build_google_auth_url(state: str | None = None) -> dict[str, Any]:
+def _composio_fallback_url(conn: sqlite3.Connection | None, provider: str) -> dict[str, Any] | None:
+    if conn is None:
+        return None
+    try:
+        import tools_composio
+        if not tools_composio.is_configured(conn):
+            return None
+        slug_map = {"google": "gmail", "microsoft": "one_drive", "github": "github"}
+        slug = slug_map.get(provider, provider)
+        return {
+            "ok": True,
+            "provider": provider,
+            "via": "composio",
+            "configured": True,
+            "auth_url": f"https://app.composio.dev/apps/{slug}",
+        }
+    except Exception:
+        return None
+
+
+def build_google_auth_url(state: str | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
     client_id = _secret("google_oauth_client_id")
+    if not client_id:
+        fb = _composio_fallback_url(conn, "google")
+        if fb:
+            return fb
     redirect_uri = f"{_base_callback_url()}/api/oauth/google/callback"
     st = state or secrets.token_urlsafe(20)
     params = urlencode({
@@ -172,8 +196,12 @@ def exchange_google_code(conn: sqlite3.Connection, code: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Microsoft Direct OAuth2 (OneDrive / Graph)
 # ---------------------------------------------------------------------------
-def build_microsoft_auth_url(state: str | None = None) -> dict[str, Any]:
+def build_microsoft_auth_url(state: str | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
     client_id = _secret("microsoft_oauth_client_id")
+    if not client_id:
+        fb = _composio_fallback_url(conn, "microsoft")
+        if fb:
+            return fb
     redirect_uri = f"{_base_callback_url()}/api/oauth/microsoft/callback"
     st = state or secrets.token_urlsafe(20)
     params = urlencode({
@@ -222,8 +250,12 @@ def exchange_microsoft_code(conn: sqlite3.Connection, code: str) -> dict[str, An
 # ---------------------------------------------------------------------------
 # GitHub Direct OAuth2
 # ---------------------------------------------------------------------------
-def build_github_auth_url(state: str | None = None) -> dict[str, Any]:
+def build_github_auth_url(state: str | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
     client_id = _secret("github_oauth_client_id")
+    if not client_id:
+        fb = _composio_fallback_url(conn, "github")
+        if fb:
+            return fb
     redirect_uri = f"{_base_callback_url()}/api/oauth/github/callback"
     st = state or secrets.token_urlsafe(20)
     params = urlencode({

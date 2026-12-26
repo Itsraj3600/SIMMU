@@ -219,7 +219,8 @@ class TestSelfBuilder(unittest.TestCase):
             names = {t["name"] for t in tools}
             self.assertNotIn("code_sandbox_run", names)
 
-            # When explicitly configured via env var, it becomes visible
+            # When explicitly enabled and configured via env var, it becomes visible
+            mcp_registry.toggle_module(self.conn, "code_sandbox", True)
             os.environ["CODE_SANDBOX_URL"] = "http://localhost:3200"
             tools_cfg = mcp_registry.get_active_llm_tools(self.conn)
             names_cfg = {t["name"] for t in tools_cfg}

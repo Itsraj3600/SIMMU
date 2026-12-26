@@ -1712,12 +1712,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(401, {"error": "unauthorized"})
                 return
             prov = oauth_start_match.group(1)
-            if prov == "google":
-                res = oauth_manager.build_google_auth_url()
-            elif prov == "microsoft":
-                res = oauth_manager.build_microsoft_auth_url()
-            else:
-                res = oauth_manager.build_github_auth_url()
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    if prov == "google":
+                        res = oauth_manager.build_google_auth_url(conn=conn)
+                    elif prov == "microsoft":
+                        res = oauth_manager.build_microsoft_auth_url(conn=conn)
+                    else:
+                        res = oauth_manager.build_github_auth_url(conn=conn)
+                finally:
+                    conn.close()
             self.send_json(200, res)
             return
         oauth_cb_match = re.fullmatch(r"/api/oauth/(google|microsoft|github)/callback", path)
@@ -4671,7 +4676,8 @@ class Handler(BaseHTTPRequestHandler):
             fallback_used = routed["fallback_used"]
             route = routed["route"]
             model = LOCAL_LLM_MODEL if provider == LOCAL_LLM_PROVIDER else PROVIDERS.get(provider, {}).get("model", provider)
-        steps_done = (routed.get("steps") if isinstance(routed, dict) and routed.get("steps") else None) or wajo_fo_mcp.finish_progress(request_id)
+        _routed_obj = locals().get("routed")
+        steps_done = (_routed_obj.get("steps") if isinstance(_routed_obj, dict) and _routed_obj.get("steps") else None) or wajo_fo_mcp.finish_progress(request_id)
         save_message(conversation_id, "user", message.strip(), None, source_device=chat_source_device)
         save_message(conversation_id, "assistant", answer, provider, source_device=chat_source_device)
         self.send_json(200, {

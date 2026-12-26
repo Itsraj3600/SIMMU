@@ -124,7 +124,7 @@ FAST_PERSONA_PROMPT = (
 import re
 
 _PURE_GREETING_RE = re.compile(
-    r"^(?:hi+|hey+|hello+|yo+|sup|good\s+(?:morning|afternoon|evening|night)|gm|gn|thanks?|thank\s+you|thx|ok\s+thanks?|bye+|goodbye|see\s+ya|sat\s+sri\s+akal|ssa|ki\s+haal(?:\s+ae|\s+aa|\s+ne)?|how\s+are\s+you|how'?s\s+it\s+going|nice|awesome|cool|great|good\s+job)[\s!.,]*$",
+    r"^(?:hi+|hey+|hello+|yo+|sup|good\s+(?:morning|afternoon|evening|night)|gm|gn|thanks?|thank\s+you|thx|ok\s+thanks?|bye+|goodbye|see\s+ya|sat\s+sri\s+akal|ssa|ki\s+haal(?:\s+ae|\s+aa|\s+ne)?|kive(?:n)?\s+(?:o|ho|aa|ae)|how\s+are\s+you|how\s+r\s+(?:you|u)|how'?s\s+it\s+going|nice|awesome|cool|great|good\s+job)[\s!.,]*$",
     re.IGNORECASE,
 )
 
