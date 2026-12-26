@@ -34,6 +34,8 @@ SIMMU_API_TOKEN_PATH = Path("/opt/homelab/secrets/simmu/simmu_api_token")
 SIMMU_API_BASE = os.environ.get("SIMMU_API_BASE", "http://100.86.4.2:8787").rstrip("/")
 SIMMU_MAIL_DIR = Path("/srv/homelab-data/simmu/memory/simmu_mail")
 OUTBOUND_QUEUE_PATH = SIMMU_MAIL_DIR / "outbound_queue.json"
+BRIDGE_STATUS_PATH = SIMMU_MAIL_DIR / "bridge_status.json"
+SECONDLINE_PACKAGE = "com.enflick.android.tn2ndLine"
 LIVE_MODEL = os.environ.get("SIMMU_LIVE_MODEL", "models/gemini-2.5-flash-native-audio-preview-12-2025")
 LIVE_WS_URL = (
     "wss://generativelanguage.googleapis.com/ws/"
@@ -248,19 +250,73 @@ def pop_outbound_job() -> dict | None:
         return None
 
 
-def dial_2ndline_adb(number: str) -> bool:
+def detect_oneplus_adb_device() -> dict:
+    """Detect USB-connected OnePlus device via `adb devices -l` and verify 2ndLine."""
+    raw = _run(["adb", "devices", "-l"], timeout=2.5)
+    selected_serial = ""
+    selected_model = ""
+    selected_device = ""
+    for line in raw.splitlines()[1:]:
+        line = line.strip()
+        if not line or " device " not in f" {line} ":
+            continue
+        parts = line.split()
+        serial = parts[0]
+        if ":" in serial:
+            # Skip wireless ADB devices (e.g. Chromecast TV)
+            continue
+        m_model = re.search(r"model:(\S+)", line)
+        m_dev = re.search(r"device:(\S+)", line)
+        model = m_model.group(1) if m_model else ""
+        dev = m_dev.group(1) if m_dev else ""
+        selected_serial, selected_model, selected_device = serial, model, dev
+        if "usb:" in line or "OP" in dev.upper() or "IV2201" in model.upper():
+            break
+
+    secondline_installed = False
+    if selected_serial:
+        pkgs = _run(["adb", "-s", selected_serial, "shell", "pm", "list", "packages", SECONDLINE_PACKAGE], timeout=2.5)
+        secondline_installed = SECONDLINE_PACKAGE in pkgs
+
+    return {
+        "adb_connected": bool(selected_serial),
+        "device_serial": selected_serial,
+        "device_model": selected_model,
+        "device_codename": selected_device,
+        "secondline_package": SECONDLINE_PACKAGE,
+        "secondline_installed": secondline_installed,
+    }
+
+
+def write_bridge_status(bt_mac: str) -> dict:
+    """Write live OnePlus USB ADB + 2ndLine bridge status heartbeat for simmu-api."""
+    info = detect_oneplus_adb_device()
+    info["bt_mac"] = bt_mac
+    info["updated_at"] = time.time()
+    try:
+        SIMMU_MAIL_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = BRIDGE_STATUS_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(BRIDGE_STATUS_PATH)
+    except Exception:
+        pass
+    return info
+
+
+def dial_2ndline_adb(number: str, serial: str = "") -> bool:
     """Wake OnePlus and place an outbound call via 2ndLine by TextNow."""
     clean_num = re.sub(r"[^\d+]", "", number or "")
     if not clean_num:
         return False
+    adb_prefix = ["adb", "-s", serial] if serial else ["adb"]
     try:
-        subprocess.run(["adb", "shell", "input", "keyevent", "KEYCODE_WAKEUP"], check=False, timeout=2)
+        subprocess.run([*adb_prefix, "shell", "input", "keyevent", "KEYCODE_WAKEUP"], check=False, timeout=2)
         time.sleep(0.2)
         res = subprocess.run(
-            ["adb", "shell", "am", "start", "-a", "android.intent.action.CALL", "-d", f"tel:{clean_num}", "-p", "com.enflick.android.tn2ndLine"],
+            [*adb_prefix, "shell", "am", "start", "-a", "android.intent.action.CALL", "-d", f"tel:{clean_num}", "-p", SECONDLINE_PACKAGE],
             capture_output=True, text=True, timeout=4, check=False,
         )
-        print(f"[SIMMU-CALL] Dialing {clean_num} via 2ndLine (rc={res.returncode}).", flush=True)
+        print(f"[SIMMU-CALL] Dialing {clean_num} via 2ndLine (serial={serial or 'default'}, rc={res.returncode}).", flush=True)
         return res.returncode == 0
     except Exception as exc:
         print(f"[SIMMU-CALL] Outbound dial error: {exc}", flush=True)
@@ -603,7 +659,13 @@ async def watch_loop(bt_mac: str, auto_answer: bool) -> None:
     ensure_null_sinks()
     print(f"[SIMMU-CALL] Ready (fast-mode + caller-aware)! Watching {bt_mac} | auto_answer={auto_answer}", flush=True)
     last_answer_ts = 0.0
+    last_status_ts = 0.0
+    bridge_info = write_bridge_status(bt_mac)
+    last_status_ts = time.time()
     while True:
+        if (time.time() - last_status_ts) >= 15.0:
+            bridge_info = write_bridge_status(bt_mac)
+            last_status_ts = time.time()
         # 1) Check for queued outbound 2ndLine calls from simmu-api
         out_job = pop_outbound_job()
         if out_job and out_job.get("number"):
@@ -611,7 +673,7 @@ async def watch_loop(bt_mac: str, auto_answer: bool) -> None:
             cname = str(out_job.get("contact_name") or num)
             goal = str(out_job.get("goal") or "Check in on Kirat's behalf")
             print(f"[SIMMU-CALL] Outbound call job -> {cname} ({num}) | goal={goal!r}", flush=True)
-            if dial_2ndline_adb(num):
+            if dial_2ndline_adb(num, serial=str(bridge_info.get("device_serial") or "")):
                 # Wait up to 20s for Bluetooth HFP SCO stream to open while ringing
                 t_wait = time.time()
                 while time.time() - t_wait < 20.0:

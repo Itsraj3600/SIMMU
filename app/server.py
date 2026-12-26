@@ -1618,6 +1618,13 @@ class Handler(BaseHTTPRequestHandler):
                 "memory": "sqlite",
             })
             return
+        if path == "/api/simmu-mail/bridge-status":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            self.send_json(200, simmu_mail.get_bridge_status())
+            return
         if path == "/api/simmu-mail":
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
@@ -2656,6 +2663,25 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     conn.close()
             self.send_json(200, {"ok": True, "updated": updated})
+            return
+        if path == "/api/simmu-mail/outbound":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            body = self.read_json()
+            target = str(body.get("target") or "").strip()
+            goal = str(body.get("goal") or "").strip()
+            if not target:
+                self.send_json(400, {"ok": False, "error": "target_required"})
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    result = simmu_mail.queue_outbound_call(conn, target, goal)
+                finally:
+                    conn.close()
+            self.send_json(201 if result.get("ok") else 400, result)
             return
         if path == "/api/simmu-mail":
             authorization = self.headers.get("Authorization", "")

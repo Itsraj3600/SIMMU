@@ -17,6 +17,7 @@ import oauth_manager
 
 MAIL_AUDIO_DIR = Path(os.environ.get("SIMMU_MAIL_DIR", "/data/simmu_mail"))
 OUTBOUND_QUEUE_PATH = MAIL_AUDIO_DIR / "outbound_queue.json"
+BRIDGE_STATUS_PATH = MAIL_AUDIO_DIR / "bridge_status.json"
 
 
 def initialize(conn: sqlite3.Connection) -> None:
@@ -181,6 +182,51 @@ def resolve_phone_number(conn: sqlite3.Connection, target: str) -> tuple[str, st
     return "", raw
 
 
+def get_bridge_status(stale_after_sec: float = 45.0) -> dict[str, Any]:
+    """Return live OnePlus USB ADB + 2ndLine call-bridge status from the host heartbeat."""
+    pending_calls = 0
+    if OUTBOUND_QUEUE_PATH.exists():
+        try:
+            q = json.loads(OUTBOUND_QUEUE_PATH.read_text(encoding="utf-8"))
+            if isinstance(q, list):
+                pending_calls = len(q)
+        except Exception:
+            pending_calls = 0
+
+    if not BRIDGE_STATUS_PATH.exists():
+        return {
+            "ok": True,
+            "bridge_online": False,
+            "adb_connected": False,
+            "secondline_installed": False,
+            "pending_calls": pending_calls,
+            "reason": "bridge_status_not_found",
+        }
+    try:
+        data = json.loads(BRIDGE_STATUS_PATH.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+    updated_at = float(data.get("updated_at") or 0.0)
+    age_sec = max(0.0, time.time() - updated_at) if updated_at else 999999.0
+    bridge_online = age_sec <= stale_after_sec
+    return {
+        "ok": True,
+        "bridge_online": bridge_online,
+        "adb_connected": bool(data.get("adb_connected")) if bridge_online else False,
+        "device_serial": str(data.get("device_serial") or ""),
+        "device_model": str(data.get("device_model") or ""),
+        "device_codename": str(data.get("device_codename") or ""),
+        "secondline_package": str(data.get("secondline_package") or "com.enflick.android.tn2ndLine"),
+        "secondline_installed": bool(data.get("secondline_installed")) if bridge_online else False,
+        "bt_mac": str(data.get("bt_mac") or ""),
+        "updated_at": updated_at,
+        "age_sec": round(age_sec, 1),
+        "pending_calls": pending_calls,
+    }
+
+
 def queue_outbound_call(conn: sqlite3.Connection, target: str, goal: str) -> dict[str, Any]:
     """Queue an outbound 2ndLine call for simmu-call-bridge.service to dial."""
     number, contact_name = resolve_phone_number(conn, target)
@@ -204,4 +250,5 @@ def queue_outbound_call(conn: sqlite3.Connection, target: str, goal: str) -> dic
     }
     jobs.append(job)
     OUTBOUND_QUEUE_PATH.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"ok": True, "queued": True, "job": job}
+    status = get_bridge_status()
+    return {"ok": True, "queued": True, "job": job, "bridge_status": status}
