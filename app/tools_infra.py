@@ -19,6 +19,44 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 WINDOWS_BRIDGE_URL = os.environ.get("SIMMU_WINDOWS_BRIDGE_URL", "http://100.98.67.23:18877/v1/call")
+HOMELAB_DAEMON_URL = os.environ.get("SIMMU_HOMELAB_DAEMON_URL", "http://host.docker.internal:18879/v1/call")
+
+
+def _read_homelab_daemon_token(conn: sqlite3.Connection | None = None) -> str:
+    for path in ("/run/secrets/homelab_daemon_token", "/opt/homelab/secrets/simmu/homelab_daemon_token"):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                v = fh.read().strip()
+                if v:
+                    return v
+        except OSError:
+            pass
+    return _get_secret(conn, "homelab_daemon_token", "SIMMU_HOMELAB_DAEMON_TOKEN", "")
+
+
+def homelab_daemon_call(tool: str, args: dict[str, Any] | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    """Call the live token-authenticated Homelab Host Daemon on kirxt-homelab."""
+    url = os.environ.get("SIMMU_HOMELAB_DAEMON_URL", HOMELAB_DAEMON_URL).strip()
+    token = _read_homelab_daemon_token(conn)
+    headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "SIMMU-MCP/1.4"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    payload = json.dumps({"tool": tool, "args": args or {}}).encode("utf-8")
+    req = Request(url, data=payload, method="POST", headers=headers)
+    try:
+        with urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw) if raw.strip() else {}
+            if isinstance(data, dict):
+                return data
+            return {"ok": True, "data": data}
+    except HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+        return {"ok": False, "status": exc.code, "error": body[:300]}
+    except URLError as exc:
+        return {"ok": False, "error": f"Homelab host daemon unreachable: {exc.reason}"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 KIRATSPC_AUTONOMOUS_TOOLS = frozenset({
     "system_stats", "list_processes", "launch_app", "open_url", "screenshot",
@@ -233,10 +271,10 @@ def _run_cmd(cmd: list[str], timeout: int = 10) -> dict[str, Any]:
 # 1. Homelab & PC (kirxt-homelab + KiratsPC)
 # ---------------------------------------------------------------------------
 def homelab_pc_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) -> dict[str, Any]:
-    if action == "docker_ps":
-        if not shutil.which("docker"):
-            return {"ok": False, "error": "docker CLI not available on host"}
-        return _run_cmd(["docker", "ps", "--format", "{{.Names}}\t{{.Status}}\t{{.Ports}}"])
+    if action in ("docker_ps", "docker_logs", "list_files", "find_media", "adb_devices", "system_stats", "docker_restart"):
+        return homelab_daemon_call(action, args, conn=conn)
+    if action in ("rename_media", "rename_media_file"):
+        return homelab_daemon_call("rename_media_file", args, conn=conn)
     if action == "systemd_status":
         unit = str(args.get("unit", "")).strip()
         if not unit:
@@ -252,11 +290,6 @@ def homelab_pc_execute(conn: sqlite3.Connection, action: str, args: dict[str, An
             return {"ok": False, "url": url, "error": str(exc.reason)}
         except Exception as exc:
             return {"ok": False, "url": url, "error": str(exc)}
-    if action == "docker_restart":
-        container = str(args.get("container", "")).strip()
-        if not container:
-            return {"ok": False, "error": "container is required"}
-        return _run_cmd(["docker", "restart", container], timeout=20)
     return {"ok": False, "error": f"Unsupported homelab_pc action: {action}"}
 
 

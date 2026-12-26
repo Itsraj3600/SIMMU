@@ -310,6 +310,7 @@ GUARDED_TOOLS = frozenset({
     "github_push",
     "code_sandbox_run",
     "homelab_docker_restart",
+    "homelab_rename_media",
     "kiratspc_power_action",
     "tv_reboot",
     "pc.restart",

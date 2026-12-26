@@ -1,0 +1,110 @@
+services:
+  simmu-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: simmu-api:local
+    container_name: simmu-api
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    mem_limit: 384m
+    cpus: 1.5
+    environment:
+      PORT: "8080"
+      DB_PATH: /data/simmu.sqlite3
+      HUMAN_OVERRIDE_DB_PATH: /control/human_override.sqlite3
+      GEMINI_MODEL: gemini-2.5-flash
+      GROQ_MODEL: llama-3.3-70b-versatile
+      CLOUDFLARE_MODEL: "@cf/zai-org/glm-4.7-flash"
+      SIMMU_DEFAULT_LOCATION: "Thunder Bay"
+      SIMMU_DEFAULT_TIMEZONE: "America/Toronto"
+      SIMMU_DESKTOP_BRIDGE_URL: http://host.docker.internal:18876
+      SIMMU_WINDOWS_BRIDGE_URL: http://100.98.67.23:18877
+      SIMMU_MAINTENANCE_URL: http://host.docker.internal:18878
+      SIMMU_HOMELAB_DAEMON_URL: http://host.docker.internal:18879/v1/call
+      SIMMU_LOCAL_LLM_URL: http://host.docker.internal:11435
+      SIMMU_LOCAL_LLM_MODEL: simmu-local
+      SIMMU_LOCAL_LLM_TIMEOUT: "110"
+      SIMMU_LOCAL_LLM_ENABLED: "false"
+    ports:
+      - "100.86.4.2:8787:8080"
+    networks:
+      - homelab
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /srv/homelab-data/simmu/memory:/data
+      - /srv/homelab-data/human-override/human_override.sqlite3:/control/human_override.sqlite3:ro
+    secrets:
+      - gemini_api_key
+      - groq_api_key
+      - cloudflare_workers_ai_token
+      - cloudflare_account_id
+      - simmu_api_token
+      - simmu_vivobook_token
+      - simmu_s24_token
+      - tomtom_api_key
+      - elevenlabs_api_key
+      - desktop_bridge_token
+      - maintenance_agent_token
+      - homelab_daemon_token
+      - windows_maintenance_token
+      - quickdesk_execution_key
+      - google_oauth_client_id
+      - google_oauth_client_secret
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    stop_grace_period: 10s
+
+networks:
+  homelab:
+    external: true
+    name: homelab
+
+secrets:
+  gemini_api_key:
+    file: /opt/homelab/secrets/simmu/gemini_api_key
+  groq_api_key:
+    file: /opt/homelab/secrets/simmu/groq_api_key
+  cloudflare_workers_ai_token:
+    file: /opt/homelab/secrets/simmu/cloudflare_workers_ai_token
+  cloudflare_account_id:
+    file: /opt/homelab/secrets/simmu/cloudflare_account_id
+  simmu_api_token:
+    file: /opt/homelab/secrets/simmu/simmu_api_token
+  simmu_vivobook_token:
+    file: /opt/homelab/secrets/simmu/simmu_vivobook_token
+  simmu_s24_token:
+    file: /opt/homelab/secrets/simmu/simmu_s24_token
+
+  tomtom_api_key:
+    file: /opt/homelab/secrets/simmu/tomtom_api_key
+  google_oauth_client_id:
+    file: /opt/homelab/secrets/simmu/google_oauth_client_id
+  google_oauth_client_secret:
+    file: /opt/homelab/secrets/simmu/google_oauth_client_secret
+  elevenlabs_api_key:
+    file: /opt/homelab/secrets/simmu/elevenlabs_api_key
+  desktop_bridge_token:
+    file: /opt/homelab/secrets/simmu/desktop_bridge_token
+  quickdesk_execution_key:
+    file: /srv/homelab-data/simmu/mcp-secrets/quickdesk_execution_key
+  maintenance_agent_token:
+    file: /opt/homelab/secrets/simmu/maintenance_agent_token
+  homelab_daemon_token:
+    file: /opt/homelab/secrets/simmu/homelab_daemon_token
+  windows_maintenance_token:
+    file: /opt/homelab/secrets/simmu/windows_maintenance_token

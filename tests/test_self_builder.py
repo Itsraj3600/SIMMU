@@ -394,6 +394,24 @@ class TestSelfBuilder(unittest.TestCase):
         self.assertEqual(tl["done_count"], 4)
         self.assertEqual(tl["steps"][2]["diff_badge"], "+42 -3")
 
+    def test_homelab_daemon_client_and_policy_tiers(self) -> None:
+        from unittest.mock import patch
+        import tools_infra
+
+        # Verify policy tiers: read-only homelab tools autonomous, rename/restart guarded
+        for t in ("homelab_docker_ps", "homelab_docker_logs", "homelab_find_media", "homelab_list_files", "homelab_adb_devices", "homelab_system_stats"):
+            tier, _ = sdcp_policy.classify_tool_tier(t, {})
+            self.assertEqual(tier, "autonomous", f"{t} should be autonomous")
+        for t in ("homelab_docker_restart", "homelab_rename_media"):
+            tier, _ = sdcp_policy.classify_tool_tier(t, {})
+            self.assertEqual(tier, "guarded", f"{t} should be guarded")
+
+        # Verify homelab_pc_execute delegates to homelab_daemon_call
+        with patch.object(tools_infra, "homelab_daemon_call", return_value={"ok": True, "count": 1}) as mock_call:
+            res = tools_infra.homelab_pc_execute(self.conn, "find_media", {"query": "Legend"})
+            self.assertTrue(res["ok"])
+            mock_call.assert_called_once_with("find_media", {"query": "Legend"}, conn=self.conn)
+
 
 if __name__ == "__main__":
     unittest.main()

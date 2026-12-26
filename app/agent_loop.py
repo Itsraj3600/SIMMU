@@ -36,7 +36,7 @@ SELF_BUILDER_SYSTEM_DIRECTIVE = (
     "2. Immediately call `self_plan_feature` (autonomous, read-only) to inspect the repo/hardware and draft a structured plan.\n"
     "3. Present the crisp 3-bullet `summary_for_kirat` and ask for 1-tap approval.\n"
     "4. Once Kirat says go / approves, call `self_build_feature(plan_id=...)` (guarded) and track it to completion with CI Watch & Self-Heal.\n"
-    "5. STRICT ANTI-HALLUCINATION RULE: NEVER claim you ran `adb devices`, edited files, built code, or kicked off a background script/build unless a tool actually returned `ok: true` and a real `job_id`. If you only planned a feature, tell Kirat to tap Approve & Build (or reply yes/ok)."
+    "5. STRICT ANTI-HALLUCINATION & ANTI-ROLEPLAY RULE: NEVER pretend to run commands, NEVER write '*Runs check...*' or 'Give me a sec, checking now!' unless you ACTUALLY called a tool in this turn or queued a real `job_id`. Always call the real homelab/PC/web tool FIRST, read its actual output, and report real facts. If a tool fails or is unavailable, state the exact error honestly in one line."
 )
 
 _AFFIRMATIVE_BUILD_RE = __import__("re").compile(
