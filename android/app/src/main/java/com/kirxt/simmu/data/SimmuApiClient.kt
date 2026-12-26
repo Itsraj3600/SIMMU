@@ -168,7 +168,7 @@ data class OAuthAccount(
 )
 
 object SimmuApiClient {
-    private const val BASE_URL = "https://simmu.kirxt.xyz"
+    const val BASE_URL = "https://simmu.kirxt.xyz"
 
     fun pair(pairingCode: String, deviceName: String): String {
         val connection = openPublicConnection("/v1/pair", "POST")

@@ -140,7 +140,7 @@ fun SimmuMailScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val baseUrl = remember { tokenStore.getBaseUrl() }
+    val baseUrl = remember { com.kirxt.simmu.data.SimmuApiClient.BASE_URL }
     val token = remember { tokenStore.getToken().orEmpty() }
 
     var items by remember { mutableStateOf<List<SimmuMailItem>>(emptyList()) }
