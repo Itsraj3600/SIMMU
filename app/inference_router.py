@@ -90,6 +90,14 @@ def _unpack_call_result(result, default_provider):
 
 
 ZERO_COST_PROVIDERS = ("gemini", "groq", "openrouter")
+THINK_MODES = frozenset({"think", "deep", "reasoning"})
+
+
+def get_gemini_models_for_mode(mode: str | None) -> list[str]:
+    """Return ordered Gemini model candidates for a given speed/reasoning mode."""
+    if str(mode or "").strip().lower() in THINK_MODES:
+        return ["gemini-2.5-pro", "gemini-2.5-flash"]
+    return ["gemini-2.5-flash"]
 
 FAST_PATH_INTENT_RE = __import__("re").compile(
     r"\b("

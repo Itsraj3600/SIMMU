@@ -570,7 +570,7 @@ def call_gemini(messages: list[dict], system_prompt: str = SYSTEM_PROMPT, fast_m
         "contents": contents,
         "generationConfig": gen_cfg,
     }
-    model = model_override or PROVIDERS["gemini"]["model"]
+    model = model_override or ("gemini-2.5-pro" if not fast_mode else PROVIDERS["gemini"]["model"])
     try:
         data = http_json(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
@@ -579,7 +579,11 @@ def call_gemini(messages: list[dict], system_prompt: str = SYSTEM_PROMPT, fast_m
             timeout=PROVIDER_TIMEOUTS["gemini"],
         )
     except RuntimeError as exc:
-        if str(exc) in ("provider_http_404", "provider_http_400", "provider_http_429", "provider_http_503") and model != "gemini-2.5-flash":
+        if (
+            str(exc) in ("provider_http_404", "provider_http_400", "provider_http_429", "provider_http_503", "provider_timeout", "provider_unreachable")
+            or "429" in str(exc)
+            or "timeout" in str(exc).lower()
+        ) and model != "gemini-2.5-flash":
             gen_cfg_fb = {"temperature": 0.7, "maxOutputTokens": 2048}
             if fast_mode:
                 gen_cfg_fb["thinkingConfig"] = {"thinkingBudget": 0}
@@ -667,17 +671,25 @@ def call_free_cloud_with_fallback(
     raise RuntimeError("all_free_cloud_providers_unavailable")
 
 def provider_order(mode: str, requested: str | None) -> list[str]:
-    # Always prefer the fastest available cloud provider first (Groq ~0.3s -> Gemini -> Cloudflare -> NVIDIA)
+    # Prefer Gemini first for think/deep/reasoning modes (gemini-2.5-pro -> gemini-2.5-flash -> groq);
+    # otherwise prefer the fastest available cloud provider first (Groq ~0.3s -> Gemini -> Cloudflare -> NVIDIA).
     base = ["groq", "gemini", "cloudflare", "nvidia", "mistral", "zai", "stepfun"]
     if requested == "gemini_hydrogen":
         base.insert(0, "gemini_hydrogen")
     elif requested in base:
         base.remove(requested)
         base.insert(0, requested)
+    elif str(mode or "").lower() in ("think", "deep", "reasoning"):
+        base = ["gemini", "groq", "cloudflare", "nvidia", "mistral", "zai", "stepfun"]
     elif mode == "fast":
         base = ["groq", "cloudflare", "gemini", "nvidia"]
     avail = configured_providers()
     return [p for p in base if p in avail]
+
+
+def should_use_legacy_wajo_fo(message: str) -> bool:
+    """Only trigger legacy pre-LLM Wajo Fo shortcuts when the user explicitly names Wajo Fo."""
+    return bool(re.search(r"\bwajo\s*fo\b", message or "", re.IGNORECASE))
 
 LOCAL_LLM_PROVIDER = "oneplus_gemma3_4b"
 LOCAL_LLM_URL = os.environ.get("SIMMU_LOCAL_LLM_URL", "http://host.docker.internal:11435").rstrip("/")
@@ -3918,16 +3930,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             live_context = (live_context + "\n\n" if live_context else "") + f"OSINT NOTE: {exc}"
 
-        # 1c) Home-vs-Away Smart Call Routing (Home -> S24 native dialer via SDCP; Away -> Wajo Fo)
-        natural_call = simmu_power_suite.extract_natural_call_target(message.strip())
-        with DB_LOCK:
-            conn = db_connect()
-            try:
-                current_presence = simmu_power_suite.get_presence_mode(conn)
-            finally:
-                conn.close()
+        # 1c) Legacy Home-vs-Away & Wajo Fo pre-LLM shortcuts are retired for normal chat so
+        # agent_loop.run_agent_loop() can choose tools (simmu_make_call, self_plan_feature, gmail_*, etc.)
+        # with full context. Only run legacy Wajo Fo direct execution when user explicitly says "wajo fo".
+        _explicit_wajo_fo = should_use_legacy_wajo_fo(message.strip())
+        natural_call = simmu_power_suite.extract_natural_call_target(message.strip()) if _explicit_wajo_fo else None
 
-        if natural_call and not natural_call.get("explicit_fo") and not natural_call.get("explicit_home"):
+        if _explicit_wajo_fo and natural_call and not natural_call.get("explicit_fo") and not natural_call.get("explicit_home"):
             steps_done = wajo_fo_mcp.finish_progress(request_id)
             answer = (
                 f"ਕਿਰਤ, {natural_call['display']} ਨੂੰ call ਕਿੱਥੋਂ ਲਾਵਾਂ — "
@@ -4018,8 +4027,8 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
 
-        # 2) Wajo Fo MCP for personal/real-world tasks (email, calls, Kijiji/Marketplace, inbox)
-        if wajo_fo_mcp.needs_wajo_fo(message.strip()) or (natural_call is not None):
+        # 2) Legacy Wajo Fo MCP direct execution (ONLY when explicitly requested via "wajo fo")
+        if _explicit_wajo_fo:
             with DB_LOCK:
                 conn = db_connect()
                 try:
@@ -4353,7 +4362,11 @@ class Handler(BaseHTTPRequestHandler):
                             "gemini": read_secret("gemini_api_key") or os.environ.get("GEMINI_API_KEY", ""),
                             "openrouter": read_secret("openrouter_api_key") or os.environ.get("OPENROUTER_API_KEY", ""),
                         }
-                        _agent_order = [p for p in (providers or ["groq", "gemini", "openrouter"]) if p in ("groq", "gemini", "openrouter")] or ["groq", "gemini", "openrouter"]
+                        _is_think_mode = str(mode or "").lower() in ("think", "deep", "reasoning")
+                        if _is_think_mode:
+                            _agent_order = ["gemini_pro", "gemini", "groq", "openrouter"]
+                        else:
+                            _agent_order = [p for p in (providers or ["groq", "gemini", "openrouter"]) if p in ("groq", "gemini", "openrouter")] or ["groq", "gemini", "openrouter"]
                         with DB_LOCK:
                             _ac = db_connect()
                             try:

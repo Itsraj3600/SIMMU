@@ -146,11 +146,13 @@ def _call_gemini_architect(
     scope: str,
     discovery: dict[str, Any],
 ) -> dict[str, str] | None:
-    """Use Gemini as Lead Architect to produce a structured SelfBuildPlan JSON."""
+    """Use Gemini as Lead Architect (gemini-2.5-pro -> gemini-2.5-flash fallback) to produce a SelfBuildPlan JSON."""
     api_key = _read_secret(conn, "gemini_api_key", "GEMINI_API_KEY", "/run/secrets/gemini_api_key")
     if not api_key:
         return None
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    primary_model = os.environ.get("GEMINI_ARCHITECT_MODEL", "gemini-2.5-pro")
+    fallback_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    models_to_try = [primary_model] if primary_model == fallback_model else [primary_model, fallback_model]
     prompt = (
         "You are SIMMU's Lead Architect. Given Kirat's feature request and read-only environment discovery, "
         "return ONLY a valid JSON object with keys: title, summary_for_kirat, technical_spec, test_plan.\n"
@@ -162,39 +164,40 @@ def _call_gemini_architect(
         f"Feature Request: {feature_request}\n"
         f"Discovery: {json.dumps(discovery, ensure_ascii=False)[:2500]}\n"
     )
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1200, "responseMimeType": "application/json"},
     }
-    try:
-        req = Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            method="POST",
-            headers={"Content-Type": "application/json"},
-        )
-        with urlopen(req, timeout=20) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-        text = (
-            data.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [{}])[0]
-            .get("text", "")
-            .strip()
-        )
-        if text.startswith("```"):
-            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
-        parsed = json.loads(text)
-        if isinstance(parsed, dict) and parsed.get("title") and parsed.get("technical_spec"):
-            return {
-                "title": str(parsed["title"])[:120],
-                "summary_for_kirat": str(parsed.get("summary_for_kirat") or "")[:1200],
-                "technical_spec": str(parsed["technical_spec"])[:4000],
-                "test_plan": str(parsed.get("test_plan") or "")[:1500],
-            }
-    except Exception:
-        return None
+    for model in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        try:
+            req = Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            text = (
+                data.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+                .strip()
+            )
+            if text.startswith("```"):
+                text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
+            parsed = json.loads(text)
+            if isinstance(parsed, dict) and parsed.get("title") and parsed.get("technical_spec"):
+                return {
+                    "title": str(parsed["title"])[:120],
+                    "summary_for_kirat": str(parsed.get("summary_for_kirat") or "")[:1200],
+                    "technical_spec": str(parsed["technical_spec"])[:4000],
+                    "test_plan": str(parsed.get("test_plan") or "")[:1500],
+                }
+        except Exception:
+            continue
     return None
 
 

@@ -126,6 +126,69 @@ class TestSelfBuilder(unittest.TestCase):
         self.assertIn("self_plan_feature", captured_messages[0]["content"])
         self.assertIn("self_build_feature", captured_messages[0]["content"])
 
+    def test_feature_requests_not_intercepted_by_wajo_fo(self) -> None:
+        import server
+
+        self.assertFalse(
+            server.should_use_legacy_wajo_fo(
+                "add a feature so you can make calls using 2ndLine on the OnePlus"
+            )
+        )
+        self.assertFalse(
+            server.should_use_legacy_wajo_fo(
+                "call Kamal Mama and tell him I am on my way"
+            )
+        )
+        self.assertFalse(
+            server.should_use_legacy_wajo_fo(
+                "send an email to my boss about tomorrow's shift"
+            )
+        )
+        self.assertTrue(
+            server.should_use_legacy_wajo_fo(
+                "ask wajo fo to check my inbox"
+            )
+        )
+
+    def test_think_mode_prefers_gemini_2_5_pro_with_flash_fallback(self) -> None:
+        from unittest.mock import patch
+        import inference_router
+        import server
+
+        self.assertEqual(
+            inference_router.get_gemini_models_for_mode("think"),
+            ["gemini-2.5-pro", "gemini-2.5-flash"],
+        )
+        self.assertEqual(
+            inference_router.get_gemini_models_for_mode("fast"),
+            ["gemini-2.5-flash"],
+        )
+        self.assertEqual(
+            inference_router.get_gemini_models_for_mode("balanced"),
+            ["gemini-2.5-flash"],
+        )
+
+        with patch.object(server, "configured_providers", return_value=["groq", "gemini", "cloudflare"]):
+            self.assertEqual(server.provider_order("think", None)[0], "gemini")
+            self.assertEqual(server.provider_order("fast", None)[0], "groq")
+
+        called_urls: list[str] = []
+
+        def fake_http_json(url, headers, payload, timeout=30):
+            called_urls.append(url)
+            if "gemini-2.5-pro" in url:
+                raise RuntimeError("provider_http_429")
+            return {"candidates": [{"content": {"parts": [{"text": "fallback ok"}]}}]}
+
+        with patch.object(server, "read_secret", return_value="fake-gemini-key"), \
+             patch.object(server, "http_json", side_effect=fake_http_json):
+            ans = server.call_gemini([{"role": "user", "content": "reason deeply"}], fast_mode=False)
+
+        self.assertEqual(ans, "fallback ok")
+        self.assertEqual(len(called_urls), 2)
+        self.assertIn("gemini-2.5-pro", called_urls[0])
+        self.assertIn("gemini-2.5-flash", called_urls[1])
+
 
 if __name__ == "__main__":
     unittest.main()

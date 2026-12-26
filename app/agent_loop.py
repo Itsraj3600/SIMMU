@@ -252,6 +252,17 @@ def _default_llm_step(
                 )
                 res["provider"] = "groq"
                 return res
+            if prov == "gemini_pro" and api_keys.get("gemini"):
+                res = _call_gemini_tools(
+                    api_key=api_keys["gemini"],
+                    model=os.environ.get("GEMINI_PRO_MODEL", "gemini-2.5-pro"),
+                    system_prompt=system_prompt,
+                    messages=messages,
+                    tools=tools,
+                    timeout=35,
+                )
+                res["provider"] = "gemini"
+                return res
             if prov == "gemini" and api_keys.get("gemini"):
                 res = _call_gemini_tools(
                     api_key=api_keys["gemini"],
