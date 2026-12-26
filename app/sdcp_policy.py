@@ -317,6 +317,7 @@ GUARDED_TOOLS = frozenset({
     "pc.shell",
     "pc.registry.set",
     "phone.call",
+    "simmu_make_call",
 })
 
 _AGENT_LOCK = _threading.RLock()

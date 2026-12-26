@@ -40,6 +40,7 @@ import osint_tools
 import simmu_power_suite
 import antigravity_orchestrator
 import agent_loop
+import simmu_mail
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -1604,6 +1605,42 @@ class Handler(BaseHTTPRequestHandler):
                 "memory": "sqlite",
             })
             return
+        if path == "/api/simmu-mail":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    data = simmu_mail.list_entries(conn)
+                finally:
+                    conn.close()
+            self.send_json(200, data)
+            return
+        mail_audio_match = re.fullmatch(r"/api/simmu-mail/([0-9a-f-]{36})/audio", path)
+        if mail_audio_match:
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    audio_path = simmu_mail.get_audio_path(conn, mail_audio_match.group(1))
+                finally:
+                    conn.close()
+            if not audio_path:
+                self.send_json(404, {"error": "recording_not_found"})
+                return
+            raw_bytes = audio_path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(raw_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw_bytes)
+            return
         if path == "/api/oauth/accounts":
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
@@ -2351,6 +2388,19 @@ class Handler(BaseHTTPRequestHandler):
         if not auth_ok(authorization):
             self.send_json(401, {"error": "unauthorized"})
             return
+        mail_del_match = re.fullmatch(r"/api/simmu-mail/([0-9a-f-]{36})", path)
+        if mail_del_match:
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    deleted = simmu_mail.delete_entry(conn, mail_del_match.group(1))
+                finally:
+                    conn.close()
+            self.send_json(200 if deleted else 404, {"ok": deleted})
+            return
         oauth_del_match = re.fullmatch(r"/api/oauth/accounts/([0-9a-f-]{36})", path)
         if oauth_del_match:
             if not (auth_ok(authorization) or is_admin(authorization)):
@@ -2509,6 +2559,31 @@ class Handler(BaseHTTPRequestHandler):
                         conn.close()
                 self.send_json(200, {"ok": True, "action_id": target_id, "status": "executed", "result": exec_res})
                 return
+        if path == "/api/simmu-mail":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            body = self.read_json()
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    entry = simmu_mail.create_entry(
+                        conn,
+                        caller_name=str(body.get("caller_name") or "Unknown"),
+                        caller_number=str(body.get("caller_number") or ""),
+                        relation=str(body.get("relation") or ""),
+                        language=str(body.get("language") or "English"),
+                        started_at=body.get("started_at"),
+                        ended_at=body.get("ended_at"),
+                        duration_sec=int(body.get("duration_sec") or 0),
+                        transcript=str(body.get("transcript") or ""),
+                        recording_file=str(body.get("recording_file") or ""),
+                    )
+                finally:
+                    conn.close()
+            self.send_json(201, {"ok": True, "item": entry})
+            return
         if human_override_is_locked() and path not in ("/v1/desktop/emergency-stop", "/v1/desktop/grants/finish"):
             self.send_json(423, {"error": "human_override_lockdown", "message": "Simmu is locked by Human Override."})
             return

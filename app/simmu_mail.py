@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""simmu-mail: Call recordings, transcripts, and metadata inbox for S.I.M.M.U."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+import oauth_manager
+
+MAIL_AUDIO_DIR = Path(os.environ.get("SIMMU_MAIL_DIR", "/data/simmu_mail"))
+OUTBOUND_QUEUE_PATH = MAIL_AUDIO_DIR / "outbound_queue.json"
+
+
+def initialize(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS simmu_mail (
+            id TEXT PRIMARY KEY,
+            caller_name TEXT NOT NULL DEFAULT 'Unknown',
+            caller_number TEXT NOT NULL DEFAULT '',
+            relation TEXT NOT NULL DEFAULT '',
+            language TEXT NOT NULL DEFAULT 'English',
+            started_at REAL NOT NULL,
+            ended_at REAL NOT NULL,
+            duration_sec INTEGER NOT NULL DEFAULT 0,
+            transcript TEXT NOT NULL DEFAULT '',
+            recording_file TEXT NOT NULL DEFAULT '',
+            is_read INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_simmu_mail_started ON simmu_mail(started_at DESC)")
+    conn.commit()
+
+
+def create_entry(
+    conn: sqlite3.Connection,
+    *,
+    caller_name: str = "Unknown",
+    caller_number: str = "",
+    relation: str = "",
+    language: str = "English",
+    started_at: float | None = None,
+    ended_at: float | None = None,
+    duration_sec: int = 0,
+    transcript: str = "",
+    recording_file: str = "",
+) -> dict[str, Any]:
+    initialize(conn)
+    now = time.time()
+    entry_id = str(uuid.uuid4())
+    s_ts = float(started_at or now)
+    e_ts = float(ended_at or now)
+    dur = int(duration_sec if duration_sec else max(0, round(e_ts - s_ts)))
+    safe_file = Path(recording_file).name if recording_file else ""
+    conn.execute(
+        """
+        INSERT INTO simmu_mail(
+            id, caller_name, caller_number, relation, language,
+            started_at, ended_at, duration_sec, transcript, recording_file, is_read, created_at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+        """,
+        (entry_id, caller_name or "Unknown", caller_number or "", relation or "", language or "English",
+         s_ts, e_ts, dur, transcript or "", safe_file, now),
+    )
+    conn.commit()
+    return get_entry(conn, entry_id) or {"id": entry_id}
+
+
+def _row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
+    entry_id = row[0]
+    rec_file = row[9] or ""
+    return {
+        "id": entry_id,
+        "caller_name": row[1],
+        "caller_number": row[2],
+        "relation": row[3],
+        "language": row[4],
+        "started_at": row[5],
+        "ended_at": row[6],
+        "duration_sec": int(row[7] or 0),
+        "transcript": row[8] or "",
+        "recording_file": rec_file,
+        "recording_url": f"/api/simmu-mail/{entry_id}/audio" if rec_file else "",
+        "is_read": bool(row[10]),
+        "created_at": row[11],
+    }
+
+
+def list_entries(conn: sqlite3.Connection, limit: int = 50) -> dict[str, Any]:
+    initialize(conn)
+    rows = conn.execute(
+        """
+        SELECT id, caller_name, caller_number, relation, language,
+               started_at, ended_at, duration_sec, transcript, recording_file, is_read, created_at
+        FROM simmu_mail
+        ORDER BY started_at DESC
+        LIMIT ?
+        """,
+        (int(limit),),
+    ).fetchall()
+    items = [_row_to_dict(r) for r in rows]
+    unread = sum(1 for x in items if not x["is_read"])
+    return {"items": items, "count": len(items), "unread_count": unread}
+
+
+def get_entry(conn: sqlite3.Connection, entry_id: str) -> dict[str, Any] | None:
+    initialize(conn)
+    row = conn.execute(
+        """
+        SELECT id, caller_name, caller_number, relation, language,
+               started_at, ended_at, duration_sec, transcript, recording_file, is_read, created_at
+        FROM simmu_mail
+        WHERE id = ?
+        """,
+        (entry_id,),
+    ).fetchone()
+    return _row_to_dict(row) if row else None
+
+
+def get_audio_path(conn: sqlite3.Connection, entry_id: str) -> Path | None:
+    entry = get_entry(conn, entry_id)
+    if not entry or not entry.get("recording_file"):
+        return None
+    p = (MAIL_AUDIO_DIR / Path(entry["recording_file"]).name).resolve()
+    if not str(p).startswith(str(MAIL_AUDIO_DIR.resolve())):
+        return None
+    return p if p.exists() else None
+
+
+def delete_entry(conn: sqlite3.Connection, entry_id: str) -> bool:
+    initialize(conn)
+    audio_p = get_audio_path(conn, entry_id)
+    cur = conn.execute("DELETE FROM simmu_mail WHERE id = ?", (entry_id,))
+    conn.commit()
+    if audio_p and audio_p.exists():
+        try:
+            audio_p.unlink()
+        except OSError:
+            pass
+    return cur.rowcount > 0
+
+
+def resolve_phone_number(conn: sqlite3.Connection, target: str) -> tuple[str, str]:
+    """Resolve a contact name or raw phone number via connected Google Contacts.
+    Returns (e164_or_digits_number, display_name).
+    """
+    raw = (target or "").strip()
+    digits = re.sub(r"\D", "", raw)
+    if len(digits) >= 10:
+        num = f"+{digits}" if raw.startswith("+") else (f"+1{digits}" if len(digits) == 10 else f"+{digits}")
+        return num, raw
+    tok = oauth_manager.get_access_token(conn, "google")
+    if not tok:
+        return "", raw
+    try:
+        url = "https://people.googleapis.com/v1/people:searchContacts?" + urlencode({"query": raw, "readMask": "names,phoneNumbers"})
+        req = Request(url, headers={"Authorization": f"Bearer {tok}"})
+        data = json.loads(urlopen(req, timeout=6).read().decode("utf-8"))
+        for r in (data.get("results") or []):
+            p = r.get("person") or {}
+            phones = p.get("phoneNumbers") or []
+            names = p.get("names") or []
+            if phones and phones[0].get("value"):
+                p_val = str(phones[0]["value"]).strip()
+                p_dig = re.sub(r"\D", "", p_val)
+                num = f"+{p_dig}" if p_val.startswith("+") else (f"+1{p_dig}" if len(p_dig) == 10 else f"+{p_dig}")
+                disp = str(names[0].get("displayName", raw)) if names else raw
+                return num, disp
+    except Exception:
+        pass
+    return "", raw
+
+
+def queue_outbound_call(conn: sqlite3.Connection, target: str, goal: str) -> dict[str, Any]:
+    """Queue an outbound 2ndLine call for simmu-call-bridge.service to dial."""
+    number, contact_name = resolve_phone_number(conn, target)
+    if not number:
+        return {"ok": False, "error": f"Could not find a phone number for '{target}' in Google Contacts."}
+    MAIL_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    jobs: list[dict[str, Any]] = []
+    if OUTBOUND_QUEUE_PATH.exists():
+        try:
+            jobs = json.loads(OUTBOUND_QUEUE_PATH.read_text(encoding="utf-8"))
+            if not isinstance(jobs, list):
+                jobs = []
+        except Exception:
+            jobs = []
+    job = {
+        "job_id": str(uuid.uuid4()),
+        "number": number,
+        "contact_name": contact_name,
+        "goal": (goal or "Check in on Kirat's behalf").strip(),
+        "created_at": time.time(),
+    }
+    jobs.append(job)
+    OUTBOUND_QUEUE_PATH.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"ok": True, "queued": True, "job": job}

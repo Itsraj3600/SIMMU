@@ -27,6 +27,7 @@ import tools_utilities
 import tools_infra
 import tools_composio
 import oauth_manager
+import simmu_mail
 
 OAUTH_PROVIDER_FOR_MODULE = {
     "gmail": "google",
@@ -428,6 +429,7 @@ MODULE_DEFINITIONS: list[dict[str, Any]] = [
         "description": "SDCP & Shizuku (uid 2000) bridge for app launch, toggles, notifications & media.",
         "tools": [
             {"name": "android_device_status", "description": "Check enrolled kirats-s24 SDCP status", "tier": "autonomous"},
+            {"name": "simmu_make_call", "description": "Place an outbound AI phone call via 2ndLine on OnePlus + SIMMU Live (resolves Google Contacts, records to simmu-mail)", "tier": "guarded"},
         ],
     },
 ]
@@ -713,6 +715,7 @@ TOOL_PARAM_SCHEMAS: dict[str, dict[str, Any]] = {
     "tv_launch_app": {"type": "object", "properties": {"package": {"type": "string"}}, "required": ["package"]},
     "tv_reboot": {"type": "object", "properties": {}, "required": []},
     "android_device_status": {"type": "object", "properties": {}, "required": []},
+    "simmu_make_call": {"type": "object", "properties": {"target": {"type": "string", "description": "Contact name (from Google Contacts, e.g. 'Kamal Mama') or phone number"}, "goal": {"type": "string", "description": "What Simmu should say or ask on the call"}}, "required": ["target", "goal"]},
 }
 
 
@@ -830,4 +833,6 @@ def dispatch_tool(conn: sqlite3.Connection, tool_name: str, args: dict[str, Any]
         return {"ok": True, "stt": "groq_whisper_ready"}
     if tool_name == "android_device_status":
         return {"ok": True, "device": "kirats-s24", "transport": "sdcp_shizuku"}
+    if tool_name == "simmu_make_call":
+        return simmu_mail.queue_outbound_call(conn, str(args.get("target", "")), str(args.get("goal", "")))
     return {"ok": False, "error": f"Unknown MCP tool: {tool_name}"}

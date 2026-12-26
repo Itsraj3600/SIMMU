@@ -340,3 +340,43 @@ def count_by_provider(conn: sqlite3.Connection) -> dict[str, int]:
     initialize(conn)
     rows = conn.execute("SELECT provider, COUNT(*) FROM oauth_accounts GROUP BY provider").fetchall()
     return {r[0]: int(r[1]) for r in rows}
+
+
+def get_access_token(conn: sqlite3.Connection, provider: str = "google") -> str:
+    """Return a valid OAuth2 access token for `provider`, auto-refreshing Google tokens when expired."""
+    initialize(conn)
+    row = conn.execute(
+        "SELECT account_id, access_token, refresh_token, expires_at FROM oauth_accounts WHERE provider = ? ORDER BY updated_at DESC LIMIT 1",
+        (provider,),
+    ).fetchone()
+    if not row:
+        return ""
+    account_id, enc_acc, enc_ref, expires_at = row
+    access_token = _deobfuscate_token(enc_acc or "")
+    refresh_token = _deobfuscate_token(enc_ref or "")
+    now = time.time()
+    if access_token and (not expires_at or now < float(expires_at) - 60):
+        return access_token
+    if provider == "google" and refresh_token:
+        cid = _secret("google_oauth_client_id")
+        csec = _secret("google_oauth_client_secret")
+        if cid and csec:
+            try:
+                tok = _post_form("https://oauth2.googleapis.com/token", {
+                    "client_id": cid,
+                    "client_secret": csec,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                })
+                new_acc = (tok.get("access_token") or "").strip()
+                if new_acc:
+                    new_exp = now + int(tok.get("expires_in", 3600))
+                    conn.execute(
+                        "UPDATE oauth_accounts SET access_token = ?, expires_at = ?, updated_at = ? WHERE account_id = ?",
+                        (_obfuscate_token(new_acc), new_exp, now, account_id),
+                    )
+                    conn.commit()
+                    return new_acc
+            except Exception:
+                pass
+    return access_token
