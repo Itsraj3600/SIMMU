@@ -2,7 +2,7 @@ import {
   MessageSquarePlus,
   MessageSquare,
   Plug,
-  Clock,
+  Voicemail,
   Server,
   Smartphone,
   Shield,
@@ -10,15 +10,16 @@ import {
   Settings,
   PanelLeftClose,
   PanelLeftOpen,
+  Radio,
 } from "lucide-react";
 
 export type NavSection =
   | "chat"
+  | "voicemail"
   | "integrations"
-  | "tasks"
   | "runner"
-  | "devices"
   | "permissions"
+  | "devices"
   | "vault"
   | "settings";
 
@@ -37,6 +38,7 @@ interface SidebarProps {
   activeChatId: string;
   onSelectChat: (id: string) => void;
   onNewChat: () => void;
+  onStartLive: () => void;
   pendingApprovals: number;
 }
 
@@ -49,18 +51,19 @@ export function Sidebar({
   activeChatId,
   onSelectChat,
   onNewChat,
+  onStartLive,
   pendingApprovals,
 }: SidebarProps) {
   const assistantItems: { id: NavSection; label: string; icon: any; badge?: number }[] = [
-    { id: "integrations", label: "Integrations", icon: Plug },
-    { id: "tasks", label: "Scheduled Tasks", icon: Clock },
-    { id: "runner", label: "Homelab / PC Runner", icon: Server, badge: pendingApprovals || undefined },
+    { id: "voicemail", label: "Voicemail (simmu-mail)", icon: Voicemail },
+    { id: "integrations", label: "Connectors", icon: Plug },
+    { id: "permissions", label: "Permissions & Approvals", icon: Shield, badge: pendingApprovals || undefined },
+    { id: "runner", label: "KiratsPC Runner", icon: Server },
   ];
 
   const systemItems: { id: NavSection; label: string; icon: any }[] = [
     { id: "devices", label: "Devices", icon: Smartphone },
-    { id: "permissions", label: "Permissions", icon: Shield },
-    { id: "vault", label: "Secure Vault", icon: Lock },
+    { id: "vault", label: "Vault", icon: Lock },
     { id: "settings", label: "Settings", icon: Settings },
   ];
 
@@ -68,22 +71,22 @@ export function Sidebar({
     <aside
       className={`${
         collapsed ? "w-14" : "w-64"
-      } bg-[#000000] border-r border-[#1E2430] flex flex-col transition-all duration-150 shrink-0 select-none`}
+      } bg-[#000000] hairline-r flex flex-col transition-all duration-150 shrink-0 select-none`}
     >
-      <div className="p-2.5 flex items-center justify-between gap-1.5 border-b border-[#1E2430]">
+      <div className="p-2.5 flex items-center justify-between gap-1.5 hairline-b">
         {!collapsed && (
           <button
             onClick={onNewChat}
-            className="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg bg-[#0D0F13] hover:bg-[#131720] border border-[#1E2430] hover:border-[#3B82F6]/60 text-xs font-medium text-zinc-100 transition-colors"
+            className="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg bg-[#090B0F] hover:bg-[#131720] hairline hover:border-[var(--accent-border)] text-xs font-medium text-zinc-100 transition-colors"
           >
-            <MessageSquarePlus className="w-3.5 h-3.5 text-[#3B82F6]" />
+            <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent)]" />
             <span>New Chat</span>
           </button>
         )}
         <button
           onClick={onToggleCollapse}
           title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          className="p-2 rounded-lg hover:bg-[#0D0F13] text-zinc-400 hover:text-zinc-100 transition-colors"
+          className="p-2 rounded-lg hover:bg-[#090B0F] text-zinc-400 hover:text-zinc-100 transition-colors"
         >
           {collapsed ? (
             <PanelLeftOpen className="w-4 h-4" />
@@ -92,6 +95,18 @@ export function Sidebar({
           )}
         </button>
       </div>
+
+      {!collapsed && (
+        <div className="px-2.5 pt-2.5">
+          <button
+            onClick={onStartLive}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent-border)] text-xs font-semibold text-zinc-100 hover:brightness-110 transition-all"
+          >
+            <Radio className="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span>Start Simmu Live</span>
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-5">
         {!collapsed && (
@@ -111,8 +126,8 @@ export function Sidebar({
                     }}
                     className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left truncate transition-colors ${
                       isSelected
-                        ? "bg-[#3B82F6]/15 text-[#93C5FD] border border-[#3B82F6]/40"
-                        : "text-zinc-400 hover:text-zinc-100 hover:bg-[#0D0F13] border border-transparent"
+                        ? "bg-[var(--accent-soft)] text-zinc-100 border border-[var(--accent-border)]"
+                        : "text-zinc-400 hover:text-zinc-100 hover:bg-[#090B0F] border border-transparent"
                     }`}
                   >
                     <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-75" />
@@ -143,8 +158,8 @@ export function Sidebar({
                     collapsed ? "justify-center" : "justify-between"
                   } px-2.5 py-2 rounded-lg text-xs transition-colors ${
                     isSelected
-                      ? "bg-[#3B82F6]/15 text-[#93C5FD] border border-[#3B82F6]/40"
-                      : "text-zinc-400 hover:text-zinc-100 hover:bg-[#0D0F13] border border-transparent"
+                      ? "bg-[var(--accent-soft)] text-zinc-100 border border-[var(--accent-border)]"
+                      : "text-zinc-400 hover:text-zinc-100 hover:bg-[#090B0F] border border-transparent"
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -152,7 +167,7 @@ export function Sidebar({
                     {!collapsed && <span className="truncate">{item.label}</span>}
                   </div>
                   {!collapsed && item.badge ? (
-                    <span className="px-1.5 py-0.5 text-[10px] font-mono rounded-full bg-[#3B82F6] text-white">
+                    <span className="px-1.5 py-0.5 text-[10px] font-mono rounded-full bg-[var(--accent)] text-white">
                       {item.badge}
                     </span>
                   ) : null}
@@ -181,8 +196,8 @@ export function Sidebar({
                     collapsed ? "justify-center" : "gap-2.5"
                   } px-2.5 py-2 rounded-lg text-xs transition-colors ${
                     isSelected
-                      ? "bg-[#3B82F6]/15 text-[#93C5FD] border border-[#3B82F6]/40"
-                      : "text-zinc-400 hover:text-zinc-100 hover:bg-[#0D0F13] border border-transparent"
+                      ? "bg-[var(--accent-soft)] text-zinc-100 border border-[var(--accent-border)]"
+                      : "text-zinc-400 hover:text-zinc-100 hover:bg-[#090B0F] border border-transparent"
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />

@@ -5,9 +5,41 @@
 :root {
   color-scheme: dark;
   --bg-amoled: #000000;
-  --bg-surface: #0D0F13;
-  --border-hairline: #1E2430;
-  --accent-cobalt: #3B82F6;
+  --bg-surface: #090B0F;
+  --border-hairline: #1C212C;
+  --accent: #3B82F6;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --accent-border: rgba(59, 130, 246, 0.45);
+}
+
+[data-accent="emerald"] {
+  --accent: #10B981;
+  --accent-soft: rgba(16, 185, 129, 0.16);
+  --accent-border: rgba(16, 185, 129, 0.45);
+}
+
+[data-accent="violet"] {
+  --accent: #8B5CF6;
+  --accent-soft: rgba(139, 92, 246, 0.16);
+  --accent-border: rgba(139, 92, 246, 0.45);
+}
+
+[data-accent="amber"] {
+  --accent: #F59E0B;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+  --accent-border: rgba(245, 158, 11, 0.45);
+}
+
+[data-accent="rose"] {
+  --accent: #F43F5E;
+  --accent-soft: rgba(244, 63, 94, 0.16);
+  --accent-border: rgba(244, 63, 94, 0.45);
+}
+
+[data-accent="oled"] {
+  --accent: #E4E4E7;
+  --accent-soft: rgba(228, 228, 231, 0.12);
+  --accent-border: rgba(228, 228, 231, 0.35);
 }
 
 html, body, #root {
@@ -17,12 +49,56 @@ html, body, #root {
   padding: 0;
   background-color: #000000;
   color: #F4F4F5;
-  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: "Manrope", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: "Plus Jakarta Sans", "Manrope", system-ui, sans-serif;
+}
+
+.hairline {
+  border-width: 0.75px;
+  border-color: var(--border-hairline);
+}
+
+.hairline-b {
+  border-bottom-width: 0.75px;
+  border-bottom-color: var(--border-hairline);
+}
+
+.hairline-t {
+  border-top-width: 0.75px;
+  border-top-color: var(--border-hairline);
+}
+
+.hairline-r {
+  border-right-width: 0.75px;
+  border-right-color: var(--border-hairline);
+}
+
+@keyframes auroraPulse {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+    filter: hue-rotate(0deg) brightness(1);
+  }
+  50% {
+    transform: scale(1.08) rotate(180deg);
+    filter: hue-rotate(25deg) brightness(1.18);
+  }
+}
+
+.aurora-orb {
+  background: radial-gradient(circle at 30% 30%, #60A5FA 0%, #3B82F6 32%, #8B5CF6 64%, #06B6D4 100%);
+  animation: auroraPulse 6s ease-in-out infinite;
+  box-shadow:
+    0 0 48px rgba(59, 130, 246, 0.45),
+    0 0 96px rgba(139, 92, 246, 0.28),
+    inset 0 0 28px rgba(255, 255, 255, 0.35);
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -30,10 +106,10 @@ html, body, #root {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1E2430;
+  background: #1C212C;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3B82F6;
+  background: var(--accent);
 }

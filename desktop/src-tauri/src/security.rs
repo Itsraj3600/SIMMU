@@ -112,10 +112,11 @@ pub fn classify_tool(tool: &str, args: &Value) -> (SecurityTier, Option<String>)
         | "launch_app"
         | "active_window" => (SecurityTier::Autonomous, None),
 
-        // Guarded (requires inline Approve card on Kirat's phone/PC)
+        // Guarded / Privileged (auto-runs in Level 4 God Mode, otherwise requires inline Approve card)
         "run_command"
         | "run_powershell"
         | "run_cmd"
+        | "run_as_admin"
         | "kill_process"
         | "close_app"
         | "write_file"
@@ -123,7 +124,9 @@ pub fn classify_tool(tool: &str, args: &Value) -> (SecurityTier, Option<String>)
         | "delete_file"
         | "ui_automation"
         | "mouse_click"
+        | "click_at"
         | "keyboard_type"
+        | "send_keys"
         | "power_action"
         | "trigger_build"
         | "git_build" => (SecurityTier::Guarded, None),
@@ -166,6 +169,24 @@ pub fn summarize_action(tool: &str, args: &Value) -> String {
                 .and_then(|v| v.as_str())
                 .unwrap_or("<path>");
             format!("{}: {}", tool, path)
+        }
+        "run_as_admin" => {
+            let target = args
+                .get("app")
+                .or_else(|| args.get("command"))
+                .or_else(|| args.get("path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("<elevated_target>");
+            format!("Run as Administrator: {}", target)
+        }
+        "send_keys" | "keyboard_type" => {
+            let text = args.get("keys").or_else(|| args.get("text")).and_then(|v| v.as_str()).unwrap_or("");
+            format!("Send keys: {}", text)
+        }
+        "click_at" | "mouse_click" => {
+            let x = args.get("x").and_then(|v| v.as_i64()).unwrap_or(0);
+            let y = args.get("y").and_then(|v| v.as_i64()).unwrap_or(0);
+            format!("Click screen at ({}, {})", x, y)
         }
         "power_action" => {
             let action = args

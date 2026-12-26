@@ -75,13 +75,16 @@ pub fn execute_tool(tool: &str, args: &Value) -> Result<Value, String> {
         "open_url" => open_url(args),
         "launch_app" => launch_app(args),
         "active_window" => get_active_window(),
-        // Guarded tools (called only after approval)
+        // Guarded / Privileged tools (auto-runs in Level 4 God Mode or after approval)
         "run_command" | "run_powershell" | "run_cmd" => run_command(tool, args),
+        "run_as_admin" => run_as_admin(args),
         "kill_process" | "close_app" => kill_process(args),
         "write_file" => write_file_content(args),
         "move_file" => move_file_op(args),
         "delete_file" => delete_file_op(args),
-        "ui_automation" | "mouse_click" | "keyboard_type" => ui_automation(tool, args),
+        "send_keys" | "keyboard_type" => send_keys_op(args),
+        "click_at" | "mouse_click" => click_at_op(args),
+        "ui_automation" => ui_automation(tool, args),
         "power_action" => power_action(args),
         "trigger_build" | "git_build" => trigger_build(args),
         _ => Err(format!("Unsupported tool: {tool}")),
@@ -534,6 +537,122 @@ fn delete_file_op(args: &Value) -> Result<Value, String> {
         std::fs::remove_file(&path).map_err(|e| format!("Delete file failed: {e}"))?;
     }
     Ok(json!({ "ok": true, "deleted": path.to_string_lossy() }))
+}
+
+fn run_as_admin(args: &Value) -> Result<Value, String> {
+    let target = args
+        .get("app")
+        .or_else(|| args.get("path"))
+        .or_else(|| args.get("command"))
+        .and_then(|v| v.as_str())
+        .ok_or("Missing 'app', 'path', or 'command' argument")?;
+    let extra_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("");
+    let escaped_target = target.replace('\'', "''");
+    let escaped_args = extra_args.replace('\'', "''");
+
+    let ps = if extra_args.is_empty() {
+        format!("Start-Process -FilePath '{}' -Verb RunAs", escaped_target)
+    } else {
+        format!(
+            "Start-Process -FilePath '{}' -ArgumentList '{}' -Verb RunAs",
+            escaped_target, escaped_args
+        )
+    };
+
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps])
+        .output()
+        .map_err(|e| format!("run_as_admin failed: {e}"))?;
+
+    Ok(json!({
+        "ok": output.status.success(),
+        "exit_code": output.status.code(),
+        "target": target,
+        "stdout": String::from_utf8_lossy(&output.stdout),
+        "stderr": String::from_utf8_lossy(&output.stderr),
+    }))
+}
+
+fn send_keys_op(args: &Value) -> Result<Value, String> {
+    let keys = args
+        .get("keys")
+        .or_else(|| args.get("text"))
+        .and_then(|v| v.as_str())
+        .ok_or("Missing 'keys' or 'text' argument")?;
+    let escaped = keys.replace('\'', "''");
+    let ps = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{}')",
+        escaped
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps])
+        .output()
+        .map_err(|e| format!("send_keys failed: {e}"))?;
+    Ok(json!({
+        "ok": out.status.success(),
+        "action": "send_keys",
+        "stderr": String::from_utf8_lossy(&out.stderr),
+    }))
+}
+
+fn click_at_op(args: &Value) -> Result<Value, String> {
+    let x = args.get("x").and_then(|v| v.as_i64()).ok_or("Missing 'x' coordinate")?;
+    let y = args.get("y").and_then(|v| v.as_i64()).ok_or("Missing 'y' coordinate")?;
+    let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+    let double_click = args.get("double").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+            MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+
+        let (down_flag, up_flag) = if button == "right" {
+            (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+        } else {
+            (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+        };
+
+        unsafe {
+            let _ = SetCursorPos(x as i32, y as i32);
+            let click_inputs = [
+                INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 {
+                        mi: MOUSEINPUT {
+                            dwFlags: down_flag,
+                            ..Default::default()
+                        },
+                    },
+                },
+                INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 {
+                        mi: MOUSEINPUT {
+                            dwFlags: up_flag,
+                            ..Default::default()
+                        },
+                    },
+                },
+            ];
+            let clicks = if double_click { 2 } else { 1 };
+            for _ in 0..clicks {
+                SendInput(&click_inputs, std::mem::size_of::<INPUT>() as i32);
+                if double_click {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+            }
+        }
+        Ok(json!({ "ok": true, "action": "click_at", "x": x, "y": y, "button": button, "double": double_click }))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (x, y, button, double_click);
+        Err("click_at is only supported on Windows".to_string())
+    }
 }
 
 fn ui_automation(tool: &str, args: &Value) -> Result<Value, String> {

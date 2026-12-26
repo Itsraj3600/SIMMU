@@ -5,6 +5,15 @@ export const SIMMU_BASE_URL = "https://simmu.kirxt.xyz";
 
 export type ModelRouter = "auto" | "gemini" | "groq" | "openrouter";
 export type SpeedMode = "fast" | "balanced" | "think";
+export type AccentTheme = "cobalt" | "emerald" | "violet" | "amber" | "rose" | "oled";
+
+export interface ActionLogStep {
+  tool: string;
+  status: "ok" | "error" | "running" | "pending";
+  summary?: string;
+  detail?: string;
+  duration_ms?: number;
+}
 
 export interface GuardedActionCard {
   id: string;
@@ -14,6 +23,7 @@ export interface GuardedActionCard {
   source: "remote" | "local";
   status: "pending" | "approved" | "denied" | "executed" | "failed";
   result?: unknown;
+  isBuild?: boolean;
 }
 
 export interface ChatMessage {
@@ -22,6 +32,8 @@ export interface ChatMessage {
   content: string;
   timestamp: string;
   model?: string;
+  actionLog?: ActionLogStep[];
+  jobId?: string;
   actionCard?: GuardedActionCard;
 }
 
@@ -41,6 +53,21 @@ export interface DaemonStatus {
   port: number;
   token_configured: boolean;
   pending_approvals: number;
+  permission_level: number;
+}
+
+export interface WakeWordStatus {
+  enabled: boolean;
+  running: boolean;
+  status_text: string;
+  last_phrase: string | null;
+}
+
+export interface AdminSetupStatus {
+  is_elevated: boolean;
+  task_installed: boolean;
+  firewall_configured: boolean;
+  detail: string;
 }
 
 export interface PendingLocalApproval {
@@ -54,33 +81,51 @@ export interface PendingLocalApproval {
   result?: unknown;
 }
 
-export const DEFAULT_26_INTEGRATIONS: IntegrationItem[] = [
-  { id: "google_calendar", name: "Google Calendar", category: "Productivity", enabled: true },
-  { id: "gmail", name: "Gmail", category: "Communication", enabled: true },
-  { id: "google_drive", name: "Google Drive", category: "Storage", enabled: true },
-  { id: "google_tasks", name: "Google Tasks", category: "Productivity", enabled: false },
-  { id: "microsoft_outlook", name: "Microsoft Outlook", category: "Communication", enabled: false },
-  { id: "microsoft_teams", name: "Microsoft Teams", category: "Communication", enabled: false },
-  { id: "onedrive", name: "OneDrive", category: "Storage", enabled: false },
-  { id: "github", name: "GitHub", category: "Developer", enabled: true },
-  { id: "gitlab", name: "GitLab", category: "Developer", enabled: false },
-  { id: "linear", name: "Linear", category: "Developer", enabled: false },
-  { id: "jira", name: "Jira", category: "Developer", enabled: false },
-  { id: "notion", name: "Notion", category: "Productivity", enabled: true },
-  { id: "obsidian", name: "Obsidian Vault", category: "Productivity", enabled: false },
-  { id: "slack", name: "Slack", category: "Communication", enabled: false },
-  { id: "discord", name: "Discord", category: "Communication", enabled: true },
-  { id: "telegram", name: "Telegram", category: "Communication", enabled: false },
-  { id: "whatsapp", name: "WhatsApp Bridge", category: "Communication", enabled: false },
-  { id: "spotify", name: "Spotify", category: "Media", enabled: true },
+export interface VoicemailItem {
+  id: string;
+  caller: string;
+  timestamp: string;
+  duration_sec?: number;
+  transcript: string;
+  summary?: string;
+  audio_url?: string;
+  read?: boolean;
+}
+
+export interface JobStep {
+  step?: number;
+  title?: string;
+  label?: string;
+  status: string;
+  detail?: string;
+  timestamp?: string;
+}
+
+export interface UnseenNotification {
+  id: string;
+  title: string;
+  body: string;
+  conversation_id?: string;
+  created_at?: string;
+}
+
+export const DEFAULT_CONNECTORS: IntegrationItem[] = [
+  { id: "google_workspace", name: "Google Workspace (Gmail / Cal / Drive)", category: "Google", enabled: true, connected: true },
+  { id: "nextcloud", name: "Nextcloud", category: "Homelab", enabled: true, connected: true },
+  { id: "homelab_docker", name: "kirxt-homelab (Docker & Infra)", category: "Homelab", enabled: true, connected: true },
+  { id: "immich", name: "Immich Photos", category: "Homelab", enabled: true, connected: true },
+  { id: "stirling_pdf", name: "Stirling-PDF", category: "Homelab", enabled: true, connected: true },
+  { id: "paperless_ngx", name: "Paperless-ngx", category: "Homelab", enabled: true, connected: true },
+  { id: "windows_pc_bridge", name: "KiratsPC Control Daemon (:18877)", category: "Devices", enabled: true, connected: true },
+  { id: "android_sdcp", name: "Galaxy S24 (SDCP)", category: "Devices", enabled: true, connected: true },
+  { id: "github", name: "GitHub", category: "Developer", enabled: true, connected: true },
+  { id: "tailscale", name: "Tailscale Mesh", category: "Homelab", enabled: true, connected: true },
   { id: "home_assistant", name: "Home Assistant", category: "Homelab", enabled: true },
-  { id: "tailscale", name: "Tailscale Mesh", category: "Homelab", enabled: true },
-  { id: "docker_homelab", name: "Docker (kirxt-homelab)", category: "Homelab", enabled: true },
-  { id: "proxmox", name: "Proxmox VE", category: "Homelab", enabled: false },
   { id: "cloudflare", name: "Cloudflare DNS", category: "Infrastructure", enabled: true },
   { id: "tavily_search", name: "Tavily Web Research", category: "AI & Search", enabled: true },
-  { id: "windows_pc_bridge", name: "KiratsPC Control Daemon", category: "Devices", enabled: true },
-  { id: "android_sdcp", name: "Galaxy S24 (SDCP)", category: "Devices", enabled: true },
+  { id: "spotify", name: "Spotify", category: "Media", enabled: true },
+  { id: "notion", name: "Notion", category: "Productivity", enabled: true },
+  { id: "discord", name: "Discord", category: "Communication", enabled: true },
 ];
 
 async function authHeaders(): Promise<Record<string, string>> {
@@ -113,14 +158,19 @@ export async function sendChat(params: {
   model: ModelRouter;
   speed: SpeedMode;
   requestId: string;
+  conversationId?: string;
 }) {
+  // Think mode uses gemini-2.5-pro for deep reasoning
+  const effectiveModel =
+    params.speed === "think" && params.model === "auto" ? "gemini-2.5-pro" : params.model;
   return apiRequest("/v1/chat", {
     method: "POST",
     body: JSON.stringify({
       message: params.message,
-      model: params.model,
+      model: effectiveModel,
       speed: params.speed,
       request_id: params.requestId,
+      conversation_id: params.conversationId,
       client: "simmu-desktop-windows",
     }),
   });
@@ -143,6 +193,73 @@ export async function confirmRemoteAction(actionId: string, approved: boolean) {
   });
 }
 
+export async function getAntigravityJobSteps(jobId: string): Promise<{ status: string; steps: JobStep[] }> {
+  return apiRequest(`/api/antigravity/jobs/${encodeURIComponent(jobId)}/steps`);
+}
+
+export async function sendLiveTask(payload: {
+  transcript: string;
+  phase?: "plan" | "confirm" | "execute";
+  confirmed?: boolean;
+  frame_jpeg_base64?: string;
+  source?: "screen" | "webcam" | "audio";
+}) {
+  return apiRequest("/api/live/task", {
+    method: "POST",
+    body: JSON.stringify({
+      ...payload,
+      client: "simmu-desktop-windows",
+    }),
+  });
+}
+
+export async function fetchVoicemails(): Promise<VoicemailItem[]> {
+  try {
+    const data = await apiRequest<any>("/api/voicemail");
+    const list = Array.isArray(data) ? data : data?.voicemails || data?.items || [];
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchPermissionLevel(): Promise<number> {
+  try {
+    const data = await apiRequest<any>("/api/permissions/level");
+    const lvl = Number(data?.level ?? data?.permission_level ?? 2);
+    if (lvl >= 1 && lvl <= 4) {
+      await invoke("set_permission_level", { level: lvl }).catch(() => {});
+      return lvl;
+    }
+  } catch {
+    // fallback to local daemon level
+  }
+  return invoke<number>("get_permission_level").catch(() => 2);
+}
+
+export async function setSyncedPermissionLevel(level: number): Promise<number> {
+  await invoke("set_permission_level", { level }).catch(() => {});
+  try {
+    await apiRequest("/api/permissions/level", {
+      method: "POST",
+      body: JSON.stringify({ level, source: "KiratsPC" }),
+    });
+  } catch {
+    // local level still updated
+  }
+  return level;
+}
+
+export async function fetchUnseenNotifications(): Promise<UnseenNotification[]> {
+  try {
+    const data = await apiRequest<any>("/api/notifications/unseen");
+    const list = Array.isArray(data) ? data : data?.notifications || [];
+    return list;
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchIntegrations(): Promise<IntegrationItem[]> {
   try {
     const data = await apiRequest<any>("/api/integrations");
@@ -151,9 +268,9 @@ export async function fetchIntegrations(): Promise<IntegrationItem[]> {
       return list;
     }
   } catch {
-    // Fallback to built-in 26-integration catalog when offline/unpaired
+    // Fallback to built-in connectors catalog
   }
-  return DEFAULT_26_INTEGRATIONS;
+  return DEFAULT_CONNECTORS;
 }
 
 export async function toggleIntegration(moduleId: string, enabled: boolean) {

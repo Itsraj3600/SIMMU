@@ -33,6 +33,7 @@ pub struct DaemonStatus {
     pub port: u16,
     pub token_configured: bool,
     pub pending_approvals: usize,
+    pub permission_level: u8,
 }
 
 #[derive(Clone)]
@@ -41,6 +42,7 @@ pub struct DaemonState {
     pub approvals: Arc<RwLock<HashMap<String, PendingApproval>>>,
     pub bound_addresses: Arc<RwLock<Vec<String>>>,
     pub tailscale_ip: Arc<RwLock<Option<String>>>,
+    pub permission_level: Arc<RwLock<u8>>,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +50,10 @@ struct ToolCallRequest {
     name: String,
     #[serde(default)]
     arguments: Value,
+    #[serde(default)]
+    permission_level: Option<u8>,
+    #[serde(default)]
+    god_mode: Option<bool>,
 }
 
 pub fn is_tailscale_or_loopback(ip: IpAddr) -> bool {
@@ -175,6 +181,10 @@ async fn call_tool_handler(
     }
 
     let (tier, reason) = classify_tool(&req.name, &req.arguments);
+    let local_perm = *state.permission_level.read().await;
+    let effective_god_mode =
+        local_perm >= 4 || req.permission_level.unwrap_or(0) >= 4 || req.god_mode.unwrap_or(false);
+
     match tier {
         SecurityTier::HardRestricted => (
             StatusCode::FORBIDDEN,
@@ -186,6 +196,27 @@ async fn call_tool_handler(
         )
             .into_response(),
         SecurityTier::Autonomous => {
+            let tool_name = req.name.clone();
+            let tool_args = req.arguments.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                windows_ops::execute_tool(&tool_name, &tool_args)
+            })
+            .await;
+            match result {
+                Ok(Ok(data)) => Json(data).into_response(),
+                Ok(Err(e)) => (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "error": e })),
+                )
+                    .into_response(),
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "ok": false, "error": format!("Task join error: {e}") })),
+                )
+                    .into_response(),
+            }
+        }
+        SecurityTier::Guarded if effective_god_mode => {
             let tool_name = req.name.clone();
             let tool_args = req.arguments.clone();
             let result = tokio::task::spawn_blocking(move || {
@@ -395,17 +426,15 @@ pub fn spawn_daemon(state: DaemonState) {
         .route("/ws", get(ws_handler))
         .with_state(state.clone());
 
-    let mut addrs: Vec<SocketAddr> = Vec::new();
     if let Some(ts_ip) = detect_tailscale_ipv4() {
-        addrs.push(SocketAddr::new(IpAddr::V4(ts_ip), DAEMON_PORT));
         let ts_str = ts_ip.to_string();
         let st = state.clone();
         tauri::async_runtime::spawn(async move {
             *st.tailscale_ip.write().await = Some(ts_str);
         });
     }
-    // Always also bind loopback 127.0.0.1:18877 (NEVER 0.0.0.0)
-    addrs.push(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), DAEMON_PORT));
+    // Bind 0.0.0.0:18877 (token-protected via windows_maintenance_token + Tailscale/loopback peer check + Firewall restricted to 100.86.4.2)
+    let addrs: Vec<SocketAddr> = vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), DAEMON_PORT)];
 
     for addr in addrs {
         let app_router = router.clone();
