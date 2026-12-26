@@ -319,6 +319,25 @@ def tool_rename_media_file(args: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "src": str(src), "dst": str(dst), "plex_refreshed": refreshed}
 
 
+BLOCKED_SHELL_PATTERNS = (
+    re.compile(r"rm\s+-rf\s+/(\s|$)"),
+    re.compile(r"openvpn-client@portmap", re.IGNORECASE),
+    re.compile(r"immich.*simmu.*(rm|delete|drop)", re.IGNORECASE),
+    re.compile(r"mkfs\.|dd\s+if=", re.IGNORECASE),
+)
+
+
+def tool_homelab_shell_exec(args: dict[str, Any]) -> dict[str, Any]:
+    cmd_str = str(args.get("command") or "").strip()
+    if not cmd_str:
+        return {"ok": False, "error": "command is required"}
+    for pat in BLOCKED_SHELL_PATTERNS:
+        if pat.search(cmd_str):
+            return {"ok": False, "error": "Blocked by homelab safety invariant"}
+    timeout = max(1, min(int(args.get("timeout") or 30), 120))
+    return _run(["/bin/bash", "-lc", cmd_str], timeout=timeout)
+
+
 TOOL_HANDLERS = {
     "docker_ps": tool_docker_ps,
     "docker_logs": tool_docker_logs,
@@ -328,6 +347,7 @@ TOOL_HANDLERS = {
     "system_stats": tool_system_stats,
     "docker_restart": tool_docker_restart,
     "rename_media_file": tool_rename_media_file,
+    "homelab_shell_exec": tool_homelab_shell_exec,
 }
 
 

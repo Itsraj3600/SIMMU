@@ -36,8 +36,27 @@ SELF_BUILDER_SYSTEM_DIRECTIVE = (
     "2. Immediately call `self_plan_feature` (autonomous, read-only) to inspect the repo/hardware and draft a structured plan.\n"
     "3. Present the crisp 3-bullet `summary_for_kirat` and ask for 1-tap approval.\n"
     "4. Once Kirat says go / approves, call `self_build_feature(plan_id=...)` (guarded) and track it to completion with CI Watch & Self-Heal.\n"
-    "5. STRICT ANTI-HALLUCINATION & ANTI-ROLEPLAY RULE: NEVER pretend to run commands, NEVER write '*Runs check...*' or 'Give me a sec, checking now!' unless you ACTUALLY called a tool in this turn or queued a real `job_id`. Always call the real homelab/PC/web tool FIRST, read its actual output, and report real facts. If a tool fails or is unavailable, state the exact error honestly in one line."
+    "5. STRICT ANTI-HALLUCINATION & ANTI-ROLEPLAY RULE: NEVER pretend to run commands, NEVER write '*Runs check...*' or 'Give me a sec, checking now!' unless you ACTUALLY called a tool in this turn or queued a real `job_id`. Always call the real homelab/PC/web tool FIRST, read its actual output, and report real facts. If a tool fails or is unavailable, state the exact error honestly in one line (reason + blocker + concrete fix).\n"
+    "6. PURE THETH ROMAN PUNJABI (ZERO HINDI BLEED): When replying in Roman Punjabi, use 100% authentic Punjabi vocabulary and feminine Punjabi grammar (`mainu`, `tu theek keh reha ae`, `ik taan`, `hor dass`, `oh`, `kehre`, `taan nahi`, `kyonki`, `kar dindi aan`, `vekh ke dassdi aan`). NEVER use Hindi words/endings (`mujhe`, `ek toh`, `keh raha hai`, `hota hai`, `woh`, `aur bata`, `kaunse`, `toh nahi`, `kyunki`). When Kirat writes pure English, reply in crisp English."
 )
+
+_PRIVILEGED_SHELL_TOOLS = frozenset({
+    "homelab_shell_exec",
+    "kiratspc_run_powershell",
+    "run_as_admin",
+    "kiratspc_power_action",
+    "homelab_docker_restart",
+})
+
+
+def _get_active_permission_level(conn: sqlite3.Connection) -> int:
+    try:
+        import permission_sync
+        permission_sync.initialize(conn)
+        st = permission_sync.get_state(conn)
+        return int(st.get("level", 2))
+    except Exception:
+        return 2
 
 _AFFIRMATIVE_BUILD_RE = __import__("re").compile(
     r"^(ok+|okay|yes|yep|yeah|yup|go|go\s+ahead|run\s+it|do\s+it|start|start\s+it|build\s+it|krde|kar\s+de|chal|hanji|haan|approve|approved|proceed|sure|let'?s\s+go)[\s!.,]*$",
@@ -451,6 +470,7 @@ def run_agent_loop(
     initial_tools_used: list[str] | None = None,
     initial_tool_results: list[dict[str, Any]] | None = None,
     start_step: int = 1,
+    process_approved: bool = False,
 ) -> dict[str, Any]:
     """Run the multi-step ReAct / native function-calling loop up to `max_steps`."""
     active_tools = mcp_registry.get_active_llm_tools(conn)
@@ -562,13 +582,40 @@ def run_agent_loop(
             targs = tc.get("args") if isinstance(tc.get("args"), dict) else {}
             tid = str(tc["id"])
 
-            # 1) Safety + SDCP policy gate FIRST
+            # 1) Safety + SDCP policy gate FIRST, modulated by 4-level permission mode
+            perm_level = _get_active_permission_level(conn)
             gate = mcp_safety.gate_tool_execution(
                 tname,
                 targs,
                 is_mutating=(tname in sdcp_policy.GUARDED_TOOLS),
             )
             tier = gate.get("tier", "autonomous")
+
+            if tier != "restricted":
+                if perm_level == 4:
+                    # Level 4 — God Mode: auto-executes every non-restricted tool immediately
+                    gate["allowed"] = True
+                    gate["requires_approval"] = False
+                elif perm_level == 3:
+                    # Level 3 — Free: auto-executes everything except privileged shell/admin tools
+                    if tname in _PRIVILEGED_SHELL_TOOLS and not process_approved:
+                        gate["allowed"] = False
+                        gate["requires_approval"] = True
+                        gate["reason"] = f"Level 3 (Free): privileged tool '{tname}' requires 1-tap approval."
+                    else:
+                        gate["allowed"] = True
+                        gate["requires_approval"] = False
+                elif perm_level == 2:
+                    # Level 2 — Normal: 1-tap approval authorizes the entire multi-step process
+                    if process_approved and gate.get("requires_approval"):
+                        gate["allowed"] = True
+                        gate["requires_approval"] = False
+                elif perm_level == 1:
+                    # Level 1 — Restricted: every tool call requires approval unless approved
+                    if not process_approved:
+                        gate["allowed"] = False
+                        gate["requires_approval"] = True
+                        gate["reason"] = f"Level 1 (Restricted): '{tname}' requires your approval."
 
             if not gate.get("allowed") and gate.get("requires_approval"):
                 # Guarded tool -> pause immediately & return pending_confirmation
@@ -824,6 +871,7 @@ def resume_paused_action(
         initial_tools_used=tools_used,
         initial_tool_results=tool_results,
         start_step=state["next_step"],
+        process_approved=True,
     )
     out: dict[str, Any] = {
         "ok": True,

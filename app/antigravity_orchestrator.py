@@ -384,14 +384,59 @@ def claim_next_job(conn: sqlite3.Connection, target: str) -> dict[str, Any] | No
     return {"job_id": job_id, "target": tgt, "title": title, "prompt": prompt, "conversation_id": conv_id or ""}
 
 
+def sanitize_result_summary(raw: str) -> str:
+    """Strip raw NDJSON step_update blobs and extract clean human-readable text_delta/summary."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if '"event":"step_update"' in text or '"text_delta"' in text or (text.startswith("{") and "\n{" in text):
+        deltas: list[str] = []
+        plain: list[str] = []
+        for line in text.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if s.startswith("{") and s.endswith("}"):
+                try:
+                    obj = json.loads(s)
+                    td = obj.get("text_delta")
+                    if isinstance(td, str) and td:
+                        deltas.append(td)
+                        continue
+                    for k in ("result", "response", "text", "summary"):
+                        v = obj.get(k)
+                        if isinstance(v, str) and v.strip():
+                            deltas.append(v.strip())
+                            break
+                    continue
+                except Exception:
+                    pass
+            elif '"text_delta"' in s:
+                m = re.search(r'"text_delta"\s*:\s*"((?:[^"\\]|\\.)*)"', s)
+                if m:
+                    try:
+                        deltas.append(json.loads(f'"{m.group(1)}"'))
+                        continue
+                    except Exception:
+                        pass
+            if not s.startswith("{"):
+                plain.append(s)
+        if deltas:
+            return "".join(deltas).strip()[:4000]
+        if plain:
+            return "\n".join(plain).strip()[:4000]
+    return text[:4000]
+
+
 def complete_job(conn: sqlite3.Connection, job_id: str, ok: bool, summary: str) -> dict[str, Any] | None:
+    clean_summary = sanitize_result_summary(summary)
     row = conn.execute(
         "SELECT target, title, conversation_id FROM antigravity_jobs WHERE job_id = ?",
         (job_id,),
     ).fetchone()
     cur = conn.execute(
         "UPDATE antigravity_jobs SET status = ?, result_summary = ?, updated_at = ? WHERE job_id = ?",
-        ("done" if ok else "failed", summary[:4000], time.time(), job_id),
+        ("done" if ok else "failed", clean_summary[:4000], time.time(), job_id),
     )
     conn.commit()
     if cur.rowcount <= 0 or not row:
@@ -401,7 +446,7 @@ def complete_job(conn: sqlite3.Connection, job_id: str, ok: bool, summary: str) 
         proactive_engine.create_task_notification(
             conn,
             title=f"Task {'Completed' if ok else 'Failed'}: {str(row[1] or 'Background Task')[:80]}",
-            body=summary[:1000],
+            body=clean_summary[:1000],
             conversation_id=row[2] or "",
             category="task_complete",
         )

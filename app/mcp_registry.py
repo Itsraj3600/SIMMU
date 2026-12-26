@@ -388,6 +388,7 @@ MODULE_DEFINITIONS: list[dict[str, Any]] = [
             {"name": "homelab_apps_health", "description": "Check apps.kirxt.xyz and homelab health", "tier": "autonomous"},
             {"name": "homelab_docker_restart", "description": "Restart a Docker container on kirxt-homelab", "tier": "guarded"},
             {"name": "homelab_rename_media", "description": "Safely rename a Plex media file/folder and refresh Plex library", "tier": "guarded"},
+            {"name": "homelab_shell_exec", "description": "Run a privileged shell command on kirxt-homelab (guarded/Level 4)", "tier": "guarded"},
             {"name": "self_plan_feature", "description": "Read-only discovery + Lead Architect plan for adding/fixing any SIMMU feature (backend, hardware/ADB/Bluetooth, or Android app)", "tier": "autonomous"},
             {"name": "self_build_feature", "description": "Queue an approved SIMMU Self-Builder implementation, test, deploy & CI-watch job on kirxt-homelab", "tier": "guarded"},
             {"name": "kiratspc_system_stats", "description": "Get live CPU, RAM, GPU, disk, and uptime stats from KiratsPC", "tier": "autonomous"},
@@ -718,6 +719,7 @@ TOOL_PARAM_SCHEMAS: dict[str, dict[str, Any]] = {
     "homelab_apps_health": {"type": "object", "properties": {}, "required": []},
     "homelab_docker_restart": {"type": "object", "properties": {"container": {"type": "string", "description": "Docker container name"}}, "required": ["container"]},
     "homelab_rename_media": {"type": "object", "properties": {"src": {"type": "string", "description": "Current full path inside /srv/homelab-data/plex"}, "dst": {"type": "string", "description": "New full path inside /srv/homelab-data/plex"}, "refresh_plex": {"type": "boolean"}}, "required": ["src", "dst"]},
+    "homelab_shell_exec": {"type": "object", "properties": {"command": {"type": "string", "description": "Bash command to run on kirxt-homelab"}, "timeout": {"type": "integer"}}, "required": ["command"]},
     "self_plan_feature": {
         "type": "object",
         "properties": {

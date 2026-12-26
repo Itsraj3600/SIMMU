@@ -33,16 +33,16 @@ PC_ALIASES = frozenset({
 LEVEL_DEFINITIONS = {
     1: {
         "level": 1,
-        "name": "Read-Only",
-        "slug": "read_only",
-        "description": "Observation, status, and workspace read operations only.",
+        "name": "Restricted",
+        "slug": "restricted",
+        "description": "No automation; every tool call requires Kirat's approval.",
         "allowed_commands": ["system.status", "workspace.list", "workspace.read"],
     },
     2: {
         "level": 2,
-        "name": "Standard",
-        "slug": "standard",
-        "description": "Standard cross-device actions including phone calls and opening/closing apps.",
+        "name": "Normal",
+        "slug": "normal",
+        "description": "1-Tap Approve authorizes the entire multi-step process or plan.",
         "allowed_commands": [
             "system.status",
             "workspace.list",
@@ -54,9 +54,9 @@ LEVEL_DEFINITIONS = {
     },
     3: {
         "level": 3,
-        "name": "Elevated System",
-        "slug": "elevated_system",
-        "description": "Elevated PC system actions including restart, shutdown, registry edits, and shell commands.",
+        "name": "Free",
+        "slug": "free",
+        "description": "Auto-executes everything except privileged shell, sudo, PowerShell, or destructive system actions.",
         "allowed_commands": [
             "system.status",
             "workspace.list",
@@ -72,9 +72,9 @@ LEVEL_DEFINITIONS = {
     },
     4: {
         "level": 4,
-        "name": "Max Override",
-        "slug": "max_override",
-        "description": "Temporary full override with strict 300-second (5-minute) auto-expiry reverting to the previous level.",
+        "name": "God Mode",
+        "slug": "god_mode",
+        "description": "Full autonomy on Kirat's devices — executes every tool including shell/admin & Self-Builder immediately.",
         "allowed_commands": [
             "system.status",
             "workspace.list",

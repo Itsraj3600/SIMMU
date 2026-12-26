@@ -273,6 +273,8 @@ def _run_cmd(cmd: list[str], timeout: int = 10) -> dict[str, Any]:
 def homelab_pc_execute(conn: sqlite3.Connection, action: str, args: dict[str, Any]) -> dict[str, Any]:
     if action in ("docker_ps", "docker_logs", "list_files", "find_media", "adb_devices", "system_stats", "docker_restart"):
         return homelab_daemon_call(action, args, conn=conn)
+    if action in ("shell_exec", "homelab_shell_exec"):
+        return homelab_daemon_call("homelab_shell_exec", args, conn=conn)
     if action in ("rename_media", "rename_media_file"):
         return homelab_daemon_call("rename_media_file", args, conn=conn)
     if action == "systemd_status":
