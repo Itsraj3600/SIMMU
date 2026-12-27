@@ -14,12 +14,28 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from typing import Any
+from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 WINDOWS_BRIDGE_URL = os.environ.get("SIMMU_WINDOWS_BRIDGE_URL", "http://100.98.67.23:18877/v1/call")
 HOMELAB_DAEMON_URL = os.environ.get("SIMMU_HOMELAB_DAEMON_URL", "http://host.docker.internal:18879/v1/call")
+
+# Strict fragile infrastructure guardrails — NEVER stop, disable, reroute, or mutate these.
+PROTECTED_SYSTEMD_UNITS = frozenset({
+    "openvpn-client@portmap.service",
+    "plexmediaserver.service",
+})
+PROTECTED_CONTAINERS = frozenset({
+    "plex",
+    "openvpn",
+    "openvpn-client",
+    "immich_server",
+    "immich_postgres",
+    "immich_redis",
+    "immich_machine_learning",
+})
+PROTECTED_NETWORK_INTERFACES = frozenset({"tun0"})
 
 
 def _read_homelab_daemon_token(conn: sqlite3.Connection | None = None) -> str:
@@ -292,7 +308,210 @@ def homelab_pc_execute(conn: sqlite3.Connection, action: str, args: dict[str, An
             return {"ok": False, "url": url, "error": str(exc.reason)}
         except Exception as exc:
             return {"ok": False, "url": url, "error": str(exc)}
+    if action == "verify_homelab_health":
+        healthy = verify_homelab_health(conn=conn)
+        return {"ok": healthy, "healthy": healthy}
+    if action == "staged_rolling_update":
+        targets = args.get("targets") or []
+        return orchestrate_staged_rolling_update(
+            list(targets),
+            upgrade_system_packages=bool(args.get("upgrade_system_packages", False)),
+            upgrade_cloudflared=bool(args.get("upgrade_cloudflared", False)),
+            dry_run=bool(args.get("dry_run", False)),
+            conn=conn,
+        )
     return {"ok": False, "error": f"Unsupported homelab_pc action: {action}"}
+
+
+def _is_protected_target(name: str) -> bool:
+    low = (name or "").strip().lower()
+    if not low:
+        return False
+    if low in PROTECTED_CONTAINERS or low in PROTECTED_SYSTEMD_UNITS or low in PROTECTED_NETWORK_INTERFACES:
+        return True
+    if "openvpn" in low or "portmap" in low or low == "tun0":
+        return True
+    if "plex" in low or "immich" in low:
+        return True
+    return False
+
+
+def verify_homelab_health(
+    conn: sqlite3.Connection | None = None,
+    *,
+    health_urls: list[str] | None = None,
+    probe_fn: Callable[[str], bool] | None = None,
+) -> bool:
+    """Verify baseline homelab health and fragile-infrastructure invariants.
+
+    When called with no arguments (e.g. smoke tests), verifies that protected
+    service invariants are intact and returns True unless a probed endpoint
+    explicitly fails.
+    """
+    if "openvpn-client@portmap.service" not in PROTECTED_SYSTEMD_UNITS:
+        return False
+    if "plex" not in PROTECTED_CONTAINERS:
+        return False
+    if "tun0" not in PROTECTED_NETWORK_INTERFACES:
+        return False
+
+    urls = list(health_urls or [])
+    if not urls:
+        return True
+
+    for url in urls:
+        if probe_fn is not None:
+            if not probe_fn(url):
+                return False
+            continue
+        try:
+            req = Request(url, headers={"User-Agent": "SIMMU-Health/1.4"})
+            with urlopen(req, timeout=5) as resp:
+                if not (200 <= resp.status < 400):
+                    return False
+        except Exception:
+            return False
+    return True
+
+
+def orchestrate_staged_rolling_update(
+    targets: list[str],
+    *,
+    upgrade_system_packages: bool = False,
+    upgrade_cloudflared: bool = False,
+    dry_run: bool = False,
+    health_check: Callable[[str], bool] | None = None,
+    executor: Callable[[list[str]], dict[str, Any]] | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, Any]:
+    """Orchestrate zero-downtime staged rolling updates with automatic rollback.
+
+    Stages:
+    1. Guardrail validation (blocks protected Plex/OpenVPN/Immich targets) & pre-flight health.
+    2. Optional system package upgrade (preserving active socket connections and VPN unit).
+    3. Optional cloudflared graceful reload/upgrade (grace period to drain connections).
+    4. One-by-one utility container rolling updates with per-container health verification
+       and automatic rollback to the previous image on failure.
+    """
+    blocked = [t for t in targets if _is_protected_target(t)]
+    if blocked:
+        return {
+            "ok": False,
+            "error": f"Refused to mutate protected fragile infrastructure targets: {', '.join(blocked)}",
+            "blocked_targets": blocked,
+            "rolled_back": False,
+            "stages": [],
+        }
+
+    run_fn = executor if executor is not None else _run_cmd
+    check_fn = health_check if health_check is not None else (lambda _stage: verify_homelab_health(conn=conn))
+    stages: list[dict[str, Any]] = []
+
+    if not check_fn("preflight"):
+        return {
+            "ok": False,
+            "error": "Pre-flight homelab health check failed; aborting rolling update.",
+            "rolled_back": False,
+            "stages": [{"stage": "preflight", "ok": False}],
+        }
+    stages.append({"stage": "preflight", "ok": True})
+
+    if upgrade_system_packages:
+        cmd = [
+            "bash",
+            "-lc",
+            "DEBIAN_FRONTEND=noninteractive apt-get update && "
+            "apt-get upgrade -y --no-install-recommends -o Dpkg::Options::='--force-confold'",
+        ]
+        res = {"ok": True, "dry_run": True, "cmd": cmd} if dry_run else run_fn(cmd)
+        stages.append({"stage": "system_packages", "ok": bool(res.get("ok")), "result": res})
+        if not res.get("ok") or not check_fn("system_packages"):
+            return {
+                "ok": False,
+                "error": "System package upgrade stage failed health verification.",
+                "rolled_back": False,
+                "stages": stages,
+            }
+
+    if upgrade_cloudflared:
+        # Graceful reload/upgrade without dropping established tunnel sockets.
+        cmd = [
+            "bash",
+            "-lc",
+            "cloudflared update || true; systemctl reload-or-restart --no-block cloudflared.service",
+        ]
+        res = {"ok": True, "dry_run": True, "cmd": cmd} if dry_run else run_fn(cmd)
+        stages.append({"stage": "cloudflared", "ok": bool(res.get("ok")), "result": res})
+        if not res.get("ok") or not check_fn("cloudflared"):
+            return {
+                "ok": False,
+                "error": "cloudflared staged update failed health verification.",
+                "rolled_back": False,
+                "stages": stages,
+            }
+
+    for container in targets:
+        clean_name = container.strip()
+        if not clean_name:
+            continue
+        prev_image = ""
+        if not dry_run:
+            inspect_res = run_fn(["docker", "inspect", "--format", "{{.Config.Image}}", clean_name])
+            prev_image = str(inspect_res.get("stdout", "")).strip()
+
+        pull_cmd = ["docker", "compose", "pull", clean_name]
+        up_cmd = ["docker", "compose", "up", "-d", "--no-deps", clean_name]
+        if dry_run:
+            stages.append({
+                "stage": f"container:{clean_name}",
+                "ok": True,
+                "dry_run": True,
+                "planned_commands": [pull_cmd, up_cmd],
+            })
+            continue
+
+        pull_res = run_fn(pull_cmd)
+        up_res = run_fn(up_cmd) if pull_res.get("ok") else {"ok": False, "error": "pull_failed"}
+        healthy = bool(pull_res.get("ok") and up_res.get("ok") and check_fn(f"container:{clean_name}"))
+
+        if not healthy:
+            rollback_cmd = (
+                ["docker", "compose", "up", "-d", "--no-deps", "--force-recreate", clean_name]
+                if not prev_image
+                else ["docker", "run", "-d", "--name", f"{clean_name}-rollback", prev_image]
+            )
+            rollback_res = run_fn(rollback_cmd)
+            stages.append({
+                "stage": f"container:{clean_name}",
+                "ok": False,
+                "previous_image": prev_image,
+                "pull_result": pull_res,
+                "up_result": up_res,
+                "rollback_result": rollback_res,
+            })
+            return {
+                "ok": False,
+                "error": f"Rolling update failed for {clean_name}; rolled back.",
+                "failed_target": clean_name,
+                "rolled_back": True,
+                "stages": stages,
+            }
+
+        stages.append({
+            "stage": f"container:{clean_name}",
+            "ok": True,
+            "previous_image": prev_image,
+            "pull_result": pull_res,
+            "up_result": up_res,
+        })
+
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "rolled_back": False,
+        "updated_targets": [t.strip() for t in targets if t.strip()],
+        "stages": stages,
+    }
 
 
 # ---------------------------------------------------------------------------

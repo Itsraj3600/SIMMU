@@ -14,11 +14,57 @@ import json
 import math
 import os
 import sqlite3
-from datetime import datetime, timedelta, timezone
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+REGISTERED_HOMELAB_SERVICES: list[dict[str, Any]] = [
+    {
+        "name": "SIMMU API",
+        "type": "http",
+        "url": "http://127.0.0.1:8088/health",
+        "interval": 60,
+        "maxretries": 3,
+    },
+    {
+        "name": "Homepage Dashboard",
+        "type": "http",
+        "url": "http://127.0.0.1:3000",
+        "interval": 60,
+        "maxretries": 3,
+    },
+    {
+        "name": "Plex Media Server (Direct LAN)",
+        "type": "port",
+        "hostname": "127.0.0.1",
+        "port": 32400,
+        "interval": 60,
+        "maxretries": 3,
+    },
+    {
+        "name": "Immich Photo Server",
+        "type": "http",
+        "url": "http://127.0.0.1:2283/api/server/ping",
+        "interval": 60,
+        "maxretries": 3,
+    },
+    {
+        "name": "Uptime Kuma",
+        "type": "http",
+        "url": "http://127.0.0.1:3001",
+        "interval": 60,
+        "maxretries": 3,
+    },
+    {
+        "name": "AdGuard Home",
+        "type": "http",
+        "url": "http://127.0.0.1:8080",
+        "interval": 60,
+        "maxretries": 3,
+    },
+]
 
 
 def _get_secret(conn: sqlite3.Connection, key_name: str, env_var: str = "") -> str:
@@ -136,3 +182,145 @@ def time_scheduling_execute(action: str, args: dict[str, Any]) -> dict[str, Any]
         net_hours = round(max(0.0, duration - break_min / 60.0), 2)
         return {"ok": True, "gross_hours": round(duration, 2), "net_hours": net_hours, "break_minutes": break_min}
     return {"ok": False, "error": f"Unsupported time_scheduling action: {action}"}
+
+
+# ---------------------------------------------------------------------------
+# 5. Uptime Kuma Programmatic Monitor Provisioning (HTTP & TCP)
+# ---------------------------------------------------------------------------
+def build_uptime_kuma_monitor_payload(service: dict[str, Any]) -> dict[str, Any]:
+    """Build a normalized Uptime Kuma HTTP or TCP ('port') monitor payload."""
+    name = str(service.get("name", "")).strip()
+    if not name:
+        raise ValueError("Monitor service 'name' is required.")
+    monitor_type = str(service.get("type", "http")).strip().lower()
+    if monitor_type in ("tcp", "port"):
+        hostname = str(service.get("hostname", "")).strip()
+        port = int(service.get("port", 0))
+        if not hostname or port <= 0 or port > 65535:
+            raise ValueError(f"TCP monitor '{name}' requires valid hostname and port (1-65535).")
+        return {
+            "type": "port",
+            "name": name,
+            "hostname": hostname,
+            "port": port,
+            "interval": int(service.get("interval", 60)),
+            "retryInterval": int(service.get("retry_interval", 60)),
+            "maxretries": int(service.get("maxretries", 3)),
+            "active": bool(service.get("active", True)),
+        }
+    if monitor_type == "http":
+        url = str(service.get("url", "")).strip()
+        if not url.startswith(("http://", "https://")):
+            raise ValueError(f"HTTP monitor '{name}' requires a valid http(s) URL.")
+        return {
+            "type": "http",
+            "name": name,
+            "url": url,
+            "method": str(service.get("method", "GET")).upper(),
+            "interval": int(service.get("interval", 60)),
+            "retryInterval": int(service.get("retry_interval", 60)),
+            "maxretries": int(service.get("maxretries", 3)),
+            "accepted_statuscodes": list(service.get("accepted_statuscodes", ["200-299"])),
+            "active": bool(service.get("active", True)),
+        }
+    raise ValueError(f"Unsupported Uptime Kuma monitor type: {monitor_type}")
+
+
+def _http_post_json(
+    url: str,
+    payload: dict[str, Any],
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: int = 10,
+) -> dict[str, Any]:
+    hdrs = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "SIMMU-MCP/1.4",
+    }
+    if headers:
+        hdrs.update(headers)
+    data = json.dumps(payload).encode("utf-8")
+    req = Request(url, data=data, method="POST", headers=hdrs)
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return {"ok": 200 <= resp.status < 300, "status": resp.status, "data": json.loads(raw) if raw.strip() else {}}
+    except HTTPError as exc:
+        return {"ok": False, "status": exc.code, "error": str(exc)}
+    except URLError as exc:
+        return {"ok": False, "status": 0, "error": str(exc.reason)}
+    except Exception as exc:
+        return {"ok": False, "status": 0, "error": str(exc)}
+
+
+def provision_uptime_kuma_monitors(
+    conn: sqlite3.Connection | None = None,
+    *,
+    services: list[dict[str, Any]] | None = None,
+    base_url: str = "",
+    api_key: str = "",
+    dry_run: bool = False,
+    http_post: Callable[[str, dict[str, Any], dict[str, str]], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Programmatically provision Uptime Kuma HTTP/TCP monitors for registered homelab services."""
+    resolved_url = (
+        base_url
+        or _get_secret(conn, "uptime_kuma_url", "UPTIME_KUMA_URL")
+        or "http://127.0.0.1:3001"
+    ).rstrip("/")
+    resolved_key = api_key or _get_secret(conn, "uptime_kuma_api_key", "UPTIME_KUMA_API_KEY")
+    target_services = list(services) if services is not None else list(REGISTERED_HOMELAB_SERVICES)
+
+    headers: dict[str, str] = {}
+    if resolved_key:
+        headers["Authorization"] = f"Bearer {resolved_key}"
+
+    endpoint = f"{resolved_url}/api/monitors"
+    provisioned: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+
+    for svc in target_services:
+        try:
+            payload = build_uptime_kuma_monitor_payload(svc)
+        except ValueError as exc:
+            failed.append({"service": svc.get("name", "unknown"), "error": str(exc)})
+            continue
+
+        if dry_run:
+            provisioned.append({"name": payload["name"], "type": payload["type"], "payload": payload, "dry_run": True})
+            continue
+
+        if http_post is not None:
+            res = http_post(endpoint, payload, headers)
+        else:
+            res = _http_post_json(endpoint, payload, headers=headers)
+
+        if res.get("ok"):
+            provisioned.append({"name": payload["name"], "type": payload["type"], "response": res})
+        else:
+            failed.append({"name": payload["name"], "type": payload["type"], "error": res.get("error", "API error")})
+
+    return {
+        "ok": len(failed) == 0,
+        "endpoint": endpoint,
+        "dry_run": dry_run,
+        "provisioned_count": len(provisioned),
+        "failed_count": len(failed),
+        "provisioned": provisioned,
+        "failed": failed,
+    }
+
+
+def uptime_kuma_execute(conn: sqlite3.Connection | None, action: str, args: dict[str, Any]) -> dict[str, Any]:
+    if action == "list_registered_services":
+        return {"ok": True, "services": list(REGISTERED_HOMELAB_SERVICES)}
+    if action == "provision_monitors":
+        return provision_uptime_kuma_monitors(
+            conn=conn,
+            services=args.get("services"),
+            base_url=str(args.get("base_url", "")),
+            api_key=str(args.get("api_key", "")),
+            dry_run=bool(args.get("dry_run", False)),
+        )
+    return {"ok": False, "error": f"Unsupported uptime_kuma action: {action}"}
