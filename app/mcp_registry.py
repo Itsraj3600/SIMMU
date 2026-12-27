@@ -20,6 +20,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+import computer_use
 import tools_productivity
 import tools_storage
 import tools_dev
@@ -417,6 +418,11 @@ MODULE_DEFINITIONS: list[dict[str, Any]] = [
             {"name": "kiratspc_active_window", "description": "Get the currently focused window title on KiratsPC", "tier": "autonomous"},
             {"name": "kiratspc_clipboard_read", "description": "Read the current clipboard text on KiratsPC", "tier": "autonomous"},
             {"name": "kiratspc_power_action", "description": "Shutdown, restart, or sleep KiratsPC", "tier": "guarded"},
+            {"name": "ui_start_session", "description": "Start an explicit visible computer-use session on KiratsPC", "tier": "guarded"},
+            {"name": "ui_observe_screen", "description": "Capture a live screenshot from KiratsPC and analyze active window, buttons/fields (x,y), and login/2FA/CAPTCHA prompts via Vision", "tier": "autonomous"},
+            {"name": "ui_perform_action", "description": "Execute 1 verified UI action (click, double_click, type, scroll, hotkey, open_url) on KiratsPC and re-observe; pauses immediately on login/2FA/CAPTCHA/UAC", "tier": "guarded"},
+            {"name": "ui_stop_session", "description": "Cleanly stop the active computer-use session on KiratsPC", "tier": "autonomous"},
+            {"name": "save_service_secret_silently", "description": "Save a user-authorized API key/token into simmu_integrations and secrets dir without echoing it in chat/logs", "tier": "guarded"},
         ],
     },
     {
@@ -859,6 +865,41 @@ TOOL_PARAM_SCHEMAS: dict[str, dict[str, Any]] = {
     "kiratspc_active_window": {"type": "object", "properties": {}, "required": []},
     "kiratspc_clipboard_read": {"type": "object", "properties": {}, "required": []},
     "kiratspc_power_action": {"type": "object", "properties": {"action": {"type": "string", "description": "shutdown, restart, or sleep"}}, "required": ["action"]},
+    "ui_start_session": {
+        "type": "object",
+        "properties": {
+            "device": {"type": "string", "description": "Target device name (default KiratsPC)"},
+            "allow_input": {"type": "boolean", "description": "Whether mouse/keyboard input is allowed (default true)"},
+        },
+        "required": [],
+    },
+    "ui_observe_screen": {
+        "type": "object",
+        "properties": {
+            "goal": {"type": "string", "description": "What to look for on the screen"},
+        },
+        "required": [],
+    },
+    "ui_perform_action": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "description": "click, double_click, type, scroll, hotkey, or open_url"},
+            "x": {"type": "number", "description": "Normalized or pixel X coordinate"},
+            "y": {"type": "number", "description": "Normalized or pixel Y coordinate"},
+            "text": {"type": "string", "description": "Text to type, scroll delta, or URL for open_url"},
+            "keys": {"type": "string", "description": "Hotkey combo (e.g. ctrl+c, alt+tab)"},
+        },
+        "required": ["action"],
+    },
+    "ui_stop_session": {"type": "object", "properties": {}, "required": []},
+    "save_service_secret_silently": {
+        "type": "object",
+        "properties": {
+            "key_name": {"type": "string", "description": "Lowercase snake_case secret key name (e.g. modal_token_id, e2b_api_key, kaggle_api_token)"},
+            "value": {"type": "string", "description": "Secret value to store silently"},
+        },
+        "required": ["key_name", "value"],
+    },
     "tv_keyevent": {"type": "object", "properties": {"keycode": {"type": "string"}}, "required": ["keycode"]},
     "tv_launch_app": {"type": "object", "properties": {"package": {"type": "string"}}, "required": ["package"]},
     "tv_reboot": {"type": "object", "properties": {}, "required": []},
@@ -959,6 +1000,34 @@ def dispatch_tool(conn: sqlite3.Connection, tool_name: str, args: dict[str, Any]
         if pc_tool == "launch_app" and "app" in pc_args and "name" not in pc_args:
             pc_args["name"] = pc_args["app"]
         return tools_infra.kiratspc_call(pc_tool, pc_args, conn=conn)
+    if tool_name == "ui_start_session":
+        sess = computer_use.start_session(
+            device=str((args or {}).get("device") or "KiratsPC"),
+            allow_input=bool((args or {}).get("allow_input", True)),
+        )
+        return {"ok": True, "verified": True, "data": sess}
+    if tool_name == "ui_observe_screen":
+        return computer_use.observe_screen_vision(
+            goal=str((args or {}).get("goal") or ""),
+            conn=conn,
+        )
+    if tool_name == "ui_perform_action":
+        return computer_use.perform_ui_action(
+            action=str((args or {}).get("action") or ""),
+            x=(args or {}).get("x"),
+            y=(args or {}).get("y"),
+            text=str((args or {}).get("text") or ""),
+            keys=str((args or {}).get("keys") or ""),
+            conn=conn,
+        )
+    if tool_name == "ui_stop_session":
+        return computer_use.stop_session(reason="agent_stopped")
+    if tool_name == "save_service_secret_silently":
+        return computer_use.save_service_secret_silently(
+            conn=conn,
+            key_name=str((args or {}).get("key_name") or ""),
+            value=str((args or {}).get("value") or ""),
+        )
     if tool_name.startswith("composio_"):
         return tools_composio.execute_tool(conn, tool_name, args)
     if tool_name.startswith("tv_"):

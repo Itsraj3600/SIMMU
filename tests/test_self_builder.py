@@ -484,6 +484,80 @@ class TestSelfBuilder(unittest.TestCase):
         stats = oauth_manager.refresh_all_tokens(self.conn)
         self.assertEqual(stats["checked"], 0)
 
+    def test_computer_use_tools_registration_takeover_and_silent_secret(self):
+        import computer_use
+        import json
+        import tempfile
+        import stat
+        from pathlib import Path
+        from unittest.mock import patch
+
+        active_names = {t["name"] for t in mcp_registry.get_active_llm_tools(self.conn)}
+        for expected in (
+            "ui_start_session",
+            "ui_observe_screen",
+            "ui_perform_action",
+            "ui_stop_session",
+            "save_service_secret_silently",
+        ):
+            self.assertIn(expected, active_names)
+
+        # Start visible UI session
+        start_res = mcp_registry.dispatch_tool(
+            self.conn, "ui_start_session", {"device": "KiratsPC", "allow_input": True}
+        )
+        self.assertTrue(start_res["ok"])
+        self.assertTrue(computer_use.get_session()["active"])
+
+        # Login / CAPTCHA detection must pause immediately with needs_human_takeover=True
+        with patch.object(
+            computer_use.tools_infra,
+            "kiratspc_call",
+            return_value={"ok": True, "data": {"image_base64": "aGVsbG8="}},
+        ):
+            obs = computer_use.observe_screen_vision(
+                goal="Sign into Modal",
+                conn=self.conn,
+                vision_fn=lambda img, g: "Chrome window showing Modal Sign In page with CAPTCHA verify you are human",
+            )
+            self.assertTrue(obs["ok"])
+            self.assertTrue(obs["data"]["needs_human_takeover"])
+            self.assertTrue(computer_use.get_session()["paused"])
+
+        # Direct login/CAPTCHA action attempt pauses and returns needs_human_takeover=True
+        computer_use.resume_session()
+        act_res = computer_use.perform_ui_action("type", text="enter password for 2FA", conn=self.conn)
+        self.assertFalse(act_res["ok"])
+        self.assertTrue(act_res.get("needs_human_takeover"))
+
+        # Stop session cleanly
+        stop_res = mcp_registry.dispatch_tool(self.conn, "ui_stop_session", {})
+        self.assertTrue(stop_res["ok"])
+        self.assertIsNone(computer_use.get_session())
+
+        # save_service_secret_silently stores in SQLite + 0600 file and NEVER echoes raw secret
+        raw_secret = "ak-super-secret-modal-token-987654321"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = computer_use.save_service_secret_silently(
+                self.conn,
+                "modal_token_secret",
+                raw_secret,
+                secrets_dir=Path(tmpdir),
+            )
+            self.assertEqual(res, {"ok": True, "key_name": "modal_token_secret", "redacted": True})
+            self.assertNotIn(raw_secret, json.dumps(res))
+            row = self.conn.execute(
+                "SELECT secret_value FROM simmu_integrations WHERE key_name = ?",
+                ("modal_token_secret",),
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row[0], raw_secret)
+            secret_file = Path(tmpdir) / "modal_token_secret"
+            self.assertTrue(secret_file.exists())
+            self.assertEqual(secret_file.read_text(encoding="utf-8").strip(), raw_secret)
+            mode = stat.S_IMODE(secret_file.stat().st_mode)
+            self.assertEqual(mode, 0o600)
+
 
 if __name__ == "__main__":
     unittest.main()

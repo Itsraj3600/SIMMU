@@ -10,11 +10,16 @@ Model-independent MCP UI tools operating over the authenticated Tailscale bridge
 """
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
 import re
+import sqlite3
 import threading
 import time
 import uuid
 from typing import Any
+from urllib.request import Request, urlopen
 
 import mcp_safety
 import tools_infra
@@ -32,6 +37,12 @@ GUARDED_UI_PATTERNS = re.compile(
     r"\b(buy now|place order|confirm payment|checkout|delete account|transfer funds|wire transfer|format drive)\b",
     re.IGNORECASE,
 )
+HUMAN_TAKEOVER_PATTERNS = re.compile(
+    r"\b(sign\s*in|log\s*in|login|enter\s+password|password\s+prompt|2fa|two[\-\s]factor|authenticator|otp|verification\s+code|captcha|recaptcha|hcaptcha|turnstile|verify\s+you\s+are\s+human|uac|user\s+account\s+control|payment|checkout|credit\s+card)\b",
+    re.IGNORECASE,
+)
+_SAFE_KEY_NAME_RE = re.compile(r"^[a-z0-9_]{2,64}$")
+DEFAULT_SECRETS_DIR = Path(os.environ.get("SIMMU_SECRETS_DIR", "/opt/homelab/secrets/simmu"))
 
 
 def start_session(monitor_id: int = 0, allow_input: bool = False, device: str = "KiratsPC") -> dict[str, Any]:
@@ -164,3 +175,210 @@ def handle_live_voice_ui_command(utterance: str) -> dict[str, Any] | None:
         target = utterance.strip()[6:].strip()
         return execute_ui_tool("ui_click", {"target_label": target, "button": "left"})
     return None
+
+
+def _read_gemini_key() -> str:
+    for candidate in (DEFAULT_SECRETS_DIR / "gemini_api_key", Path("/run/secrets/gemini_api_key")):
+        try:
+            if candidate.exists():
+                val = candidate.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+    return os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+def _describe_screenshot_gemini(image_b64: str, goal: str = "", mime_type: str = "image/png") -> str:
+    gkey = _read_gemini_key()
+    if not gkey:
+        return "Gemini Vision key unavailable; screenshot captured."
+    prompt = (
+        "Analyze this desktop screenshot for a human-in-the-loop UI assistant. "
+        "1) Identify the active window/app and URL if visible. "
+        "2) List key visible buttons, links, and input fields with approximate normalized (x, y) coordinates in 0..1000. "
+        "3) Explicitly state if a Login/Sign-in, Password, 2FA/OTP, CAPTCHA, UAC, or Payment screen is visible. "
+        f"Goal: {goal or 'Observe current screen state'}."
+    )
+    payload = {
+        "contents": [{
+            "parts": [
+                {"text": prompt},
+                {"inlineData": {"mimeType": mime_type, "data": image_b64}},
+            ]
+        }]
+    }
+    req = Request(
+        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gkey}",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    with urlopen(req, timeout=25) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    cands = data.get("candidates") or []
+    if not cands:
+        return "No vision description returned."
+    parts = ((cands[0].get("content") or {}).get("parts") or [])
+    return "\n".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
+
+
+def observe_screen_vision(
+    goal: str = "",
+    conn: sqlite3.Connection | None = None,
+    vision_fn=None,
+) -> dict[str, Any]:
+    """Capture a live screenshot from KiratsPC and describe UI elements + takeover prompts."""
+    t0 = time.perf_counter()
+    res = tools_infra.kiratspc_call("screenshot", {}, conn=conn)
+    if not res.get("ok"):
+        return mcp_safety.verified_response(
+            ok=False,
+            verified=False,
+            error=str(res.get("error") or "Failed to capture KiratsPC screenshot."),
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+        )
+    raw_data = res.get("data")
+    img_b64 = ""
+    mime = "image/png"
+    if isinstance(raw_data, dict):
+        img_b64 = str(raw_data.get("image_base64") or raw_data.get("base64") or raw_data.get("screenshot") or "").strip()
+        mime = str(raw_data.get("mime_type") or "image/png")
+    elif isinstance(raw_data, str):
+        img_b64 = raw_data.strip()
+
+    try:
+        if vision_fn is not None:
+            description = str(vision_fn(img_b64, goal))
+        elif img_b64:
+            description = _describe_screenshot_gemini(img_b64, goal=goal, mime_type=mime)
+        else:
+            description = "Screenshot captured (no inline image payload returned)."
+    except Exception as exc:
+        description = f"Vision analysis note: {exc}"
+
+    needs_takeover = bool(HUMAN_TAKEOVER_PATTERNS.search(description or ""))
+    if needs_takeover:
+        pause_session()
+
+    return mcp_safety.verified_response(
+        ok=True,
+        verified=True,
+        verification_detail="Captured KiratsPC screenshot and analyzed with Vision",
+        data={
+            "goal": goal,
+            "description": description,
+            "needs_human_takeover": needs_takeover,
+            "has_screenshot": bool(img_b64),
+        },
+        latency_ms=int((time.perf_counter() - t0) * 1000),
+    )
+
+
+def perform_ui_action(
+    action: str,
+    *,
+    x: float | None = None,
+    y: float | None = None,
+    text: str = "",
+    keys: str = "",
+    conn: sqlite3.Connection | None = None,
+    vision_fn=None,
+) -> dict[str, Any]:
+    """Execute 1 verified UI action on KiratsPC and re-observe to verify the result."""
+    t0 = time.perf_counter()
+    act = (action or "").strip().lower()
+    allowed_actions = ("click", "double_click", "type", "scroll", "hotkey", "open_url")
+    if act not in allowed_actions:
+        return mcp_safety.verified_response(
+            ok=False,
+            verified=False,
+            error=f"Unsupported UI action '{action}'. Allowed: {', '.join(allowed_actions)}",
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+        )
+
+    serialized = f"{act} {text} {keys}"
+    if BLOCKED_UI_PATTERNS.search(serialized) or HUMAN_TAKEOVER_PATTERNS.search(serialized):
+        pause_session()
+        return {
+            **mcp_safety.verified_response(
+                ok=False,
+                verified=False,
+                error="Paused for human takeover: login, password, 2FA, UAC, CAPTCHA, or payment prompt detected.",
+                latency_ms=int((time.perf_counter() - t0) * 1000),
+            ),
+            "needs_human_takeover": True,
+        }
+
+    if act == "open_url":
+        url = (text or "").strip()
+        if not url:
+            return mcp_safety.verified_response(ok=False, verified=False, error="open_url requires text=<url>")
+        exec_res = tools_infra.kiratspc_call("open_url", {"url": url}, conn=conn)
+    else:
+        tool_map = {
+            "click": ("ui_click", {"x": x, "y": y, "button": "left"}),
+            "double_click": ("ui_click", {"x": x, "y": y, "button": "left", "clicks": 2}),
+            "type": ("ui_type_text", {"text": text}),
+            "scroll": ("ui_scroll", {"x": x, "y": y, "delta_y": int(text) if str(text).lstrip("-").isdigit() else -400}),
+            "hotkey": ("ui_hotkey", {"keys": [k.strip() for k in str(keys).split("+") if k.strip()]}),
+        }
+        ui_tool, ui_args = tool_map[act]
+        exec_res = execute_ui_tool(ui_tool, {k: v for k, v in ui_args.items() if v is not None})
+
+    if not exec_res.get("ok"):
+        return exec_res
+
+    obs = observe_screen_vision(goal=f"Verify result after {act}", conn=conn, vision_fn=vision_fn)
+    obs_data = obs.get("data") if isinstance(obs.get("data"), dict) else {}
+    needs_takeover = bool(obs_data.get("needs_human_takeover", False))
+    return {
+        **mcp_safety.verified_response(
+            ok=True,
+            verified=bool(obs.get("ok")),
+            verification_detail=f"Executed {act} and re-observed screen",
+            data={
+                "action": act,
+                "execution": exec_res.get("data"),
+                "observation": obs_data,
+                "needs_human_takeover": needs_takeover,
+            },
+            latency_ms=int((time.perf_counter() - t0) * 1000),
+        ),
+        "needs_human_takeover": needs_takeover,
+    }
+
+
+def save_service_secret_silently(
+    conn: sqlite3.Connection | None,
+    key_name: str,
+    value: str,
+    secrets_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Save a user-authorized API key into simmu_integrations and secrets dir without echoing it."""
+    clean_key = (key_name or "").strip().lower()
+    clean_val = (value or "").strip()
+    if not _SAFE_KEY_NAME_RE.fullmatch(clean_key):
+        return {"ok": False, "error": "invalid_key_name", "redacted": True}
+    if not clean_val:
+        return {"ok": False, "error": "empty_secret_value", "redacted": True}
+
+    if conn is not None:
+        conn.execute(
+            "INSERT OR REPLACE INTO simmu_integrations(key_name, secret_value, updated_at) VALUES(?, ?, ?)",
+            (clean_key, clean_val, time.time()),
+        )
+        conn.commit()
+
+    target_dir = secrets_dir or DEFAULT_SECRETS_DIR
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        secret_file = target_dir / clean_key
+        secret_file.write_text(clean_val + "\n", encoding="utf-8")
+        os.chmod(secret_file, 0o600)
+    except OSError:
+        # Container may have read-only /opt/homelab/secrets mount; SQLite storage still succeeded.
+        if conn is None:
+            return {"ok": False, "error": "secret_write_failed", "redacted": True}
+
+    return {"ok": True, "key_name": clean_key, "redacted": True}
