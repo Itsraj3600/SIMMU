@@ -588,6 +588,101 @@ class TestSelfBuilder(unittest.TestCase):
 
         computer_use.stop_session()
 
+    def test_complete_job_persists_and_retrieves_summary(self):
+        plan = self_builder.self_plan_feature(
+            self.conn,
+            "Persist job completion summaries",
+            scope="backend",
+            conversation_id="conv_persist_1",
+            llm_architect=lambda *_: None,
+        )
+        build = self_builder.self_build_feature(
+            self.conn,
+            plan_id=plan["plan_id"],
+            start_ci_watch=False,
+        )
+        res = self_builder.complete_job(
+            self.conn,
+            build["job_id"],
+            True,
+            "All backend tests passed and /health is OK.",
+            metadata={"commit": "abc1234"},
+        )
+        self.assertIsNotNone(res)
+        self.assertEqual(res["plan_id"], plan["plan_id"])
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["completion_summary"]["metadata"]["commit"], "abc1234")
+
+        persisted_plan = self_builder.get_plan(self.conn, plan["plan_id"])
+        self.assertEqual(persisted_plan["status"], "done")
+        self.assertIsInstance(persisted_plan["completion_summary"], dict)
+        self.assertIn("All backend tests passed", persisted_plan["completion_summary"]["summary"])
+
+        by_plan = self_builder.get_job_summary(self.conn, plan_id=plan["plan_id"])
+        by_job = self_builder.get_job_summary(self.conn, job_id=build["job_id"])
+        self.assertEqual(by_plan["job_id"], build["job_id"])
+        self.assertEqual(by_job["summary"], by_plan["summary"])
+
+    def test_resume_unfinished_plans_and_server_startup_hook(self):
+        import tempfile
+        import sqlite3
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "simmu_resume.db"
+            conn = sqlite3.connect(str(db_file))
+            try:
+                self_builder.init_db(conn)
+                # 1) Plan whose job is still queued (should resume watcher)
+                p_active = self_builder.self_plan_feature(
+                    conn, "Active build plan", scope="backend", llm_architect=lambda *_: None
+                )
+                self_builder.self_build_feature(conn, plan_id=p_active["plan_id"], start_ci_watch=False)
+
+                # 2) Plan whose job already completed while server was down (should finalize & persist summary)
+                p_done = self_builder.self_plan_feature(
+                    conn, "Finished mid-restart plan", scope="backend", llm_architect=lambda *_: None
+                )
+                b_done = self_builder.self_build_feature(conn, plan_id=p_done["plan_id"], start_ci_watch=False)
+                antigravity_orchestrator.complete_job(conn, b_done["job_id"], True, "Completed during restart")
+
+                # 3) Plan in 'building' state with missing job_id (should re-queue)
+                p_missing = self_builder.self_plan_feature(
+                    conn, "Missing job plan", scope="backend", llm_architect=lambda *_: None
+                )
+                conn.execute(
+                    "UPDATE self_build_plans SET status = 'building', job_id = '' WHERE plan_id = ?",
+                    (p_missing["plan_id"],),
+                )
+                conn.commit()
+
+                # Resume without spawning real background threads
+                res = self_builder.resume_unfinished_plans(conn, start_ci_watch=False)
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["scanned"], 3)
+                self.assertIn(p_active["plan_id"], res["resumed_watchers"])
+                self.assertIn(p_done["plan_id"], res["completed"])
+                self.assertIn(p_missing["plan_id"], res["requeued"])
+
+                # Verify completed plan persisted summary post-restart
+                done_plan = self_builder.get_plan(conn, p_done["plan_id"])
+                self.assertEqual(done_plan["status"], "done")
+                self.assertIn("Completed during restart", done_plan["completion_summary"]["summary"])
+
+                # Verify missing-job plan got a fresh queued job
+                requeued_plan = self_builder.get_plan(conn, p_missing["plan_id"])
+                self.assertTrue(requeued_plan["job_id"])
+                requeued_job = antigravity_orchestrator.get_job(conn, requeued_plan["job_id"])
+                self.assertEqual(requeued_job["status"], "queued")
+            finally:
+                conn.close()
+
+        # Smoke test: verify server.py startup main() invokes self_builder.resume_unfinished_plans
+        server_src = (Path(__file__).resolve().parent.parent / "app" / "server.py").read_text(encoding="utf-8")
+        self.assertIn("self_builder.resume_unfinished_plans(conn)", server_src)
+        self.assertIn("self_builder.complete_job(conn, jid, ok_flag, summary_txt)", server_src)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,11 +51,15 @@ def init_db(conn: sqlite3.Connection) -> None:
             job_id TEXT NOT NULL DEFAULT '',
             conversation_id TEXT NOT NULL DEFAULT '',
             ci_retries INTEGER NOT NULL DEFAULT 0,
+            completion_summary TEXT NOT NULL DEFAULT '',
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
         )
         """
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(self_build_plans)").fetchall()}
+    if "completion_summary" not in cols:
+        conn.execute("ALTER TABLE self_build_plans ADD COLUMN completion_summary TEXT NOT NULL DEFAULT ''")
     conn.commit()
 
 
@@ -301,13 +305,20 @@ def get_plan(conn: sqlite3.Connection, plan_id: str) -> dict[str, Any] | None:
         """
         SELECT plan_id, title, scope, feature_request, summary_for_kirat,
                technical_spec, test_plan, status, job_id, conversation_id,
-               ci_retries, created_at, updated_at
+               ci_retries, completion_summary, created_at, updated_at
         FROM self_build_plans WHERE plan_id = ?
         """,
         (plan_id,),
     ).fetchone()
     if not row:
         return None
+    raw_summary = row[11] or ""
+    parsed_summary: Any = raw_summary
+    if raw_summary:
+        try:
+            parsed_summary = json.loads(raw_summary)
+        except Exception:
+            parsed_summary = raw_summary
     return {
         "plan_id": row[0],
         "title": row[1],
@@ -320,9 +331,100 @@ def get_plan(conn: sqlite3.Connection, plan_id: str) -> dict[str, Any] | None:
         "job_id": row[8],
         "conversation_id": row[9],
         "ci_retries": int(row[10]),
-        "created_at": float(row[11]),
-        "updated_at": float(row[12]),
+        "completion_summary": parsed_summary,
+        "created_at": float(row[12]),
+        "updated_at": float(row[13]),
     }
+
+
+def complete_job(
+    conn: sqlite3.Connection,
+    job_id: str,
+    ok: bool,
+    summary: str,
+    *,
+    plan_id: str = "",
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Complete an Antigravity job and serialize/persist its completion summary to self_build_plans."""
+    init_db(conn)
+    clean_summary = antigravity_orchestrator.sanitize_result_summary(summary)
+    completed = antigravity_orchestrator.complete_job(conn, job_id, ok, clean_summary)
+    now = time.time()
+    payload: dict[str, Any] = {
+        "job_id": job_id,
+        "ok": bool(ok),
+        "summary": clean_summary[:4000],
+        "completed_at": now,
+    }
+    if metadata:
+        payload["metadata"] = metadata
+    serialized = json.dumps(payload, ensure_ascii=False)
+
+    pid = (plan_id or "").strip()
+    if not pid:
+        row = conn.execute(
+            "SELECT plan_id FROM self_build_plans WHERE job_id = ? ORDER BY updated_at DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        if row:
+            pid = str(row[0])
+
+    if pid:
+        conn.execute(
+            """
+            UPDATE self_build_plans
+            SET status = ?, completion_summary = ?, updated_at = ?
+            WHERE plan_id = ?
+            """,
+            ("done" if ok else "failed", serialized, now, pid),
+        )
+        conn.commit()
+
+    if not completed and not pid:
+        return None
+
+    result: dict[str, Any] = dict(completed) if completed else {
+        "job_id": job_id,
+        "target": "homelab",
+        "title": "",
+        "conversation_id": "",
+    }
+    result["plan_id"] = pid
+    result["ok"] = bool(ok)
+    result["summary"] = clean_summary[:4000]
+    result["completion_summary"] = payload
+    return result
+
+
+def get_job_summary(
+    conn: sqlite3.Connection,
+    *,
+    plan_id: str = "",
+    job_id: str = "",
+) -> dict[str, Any] | None:
+    """Retrieve and deserialize a persisted job completion summary from self_build_plans."""
+    init_db(conn)
+    row = None
+    if plan_id:
+        row = conn.execute(
+            "SELECT completion_summary FROM self_build_plans WHERE plan_id = ?",
+            (plan_id,),
+        ).fetchone()
+    elif job_id:
+        row = conn.execute(
+            "SELECT completion_summary FROM self_build_plans WHERE job_id = ? ORDER BY updated_at DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+    if not row or not (row[0] or "").strip():
+        return None
+    try:
+        parsed = json.loads(row[0])
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    return {"summary": str(row[0])}
 
 
 def _build_agy_prompt(title: str, scope: str, technical_spec: str, test_plan: str) -> str:
@@ -391,9 +493,25 @@ def _report_final_status(db_path: str, plan_id: str, title: str, conversation_id
     try:
         conn = sqlite3.connect(db_path, timeout=10)
         try:
+            now = time.time()
+            summary_payload = json.dumps(
+                {
+                    "plan_id": plan_id,
+                    "ok": bool(ok),
+                    "summary": detail[:4000],
+                    "completed_at": now,
+                },
+                ensure_ascii=False,
+            )
             conn.execute(
-                "UPDATE self_build_plans SET status = ?, updated_at = ? WHERE plan_id = ?",
-                ("done" if ok else "failed", time.time(), plan_id),
+                """
+                UPDATE self_build_plans
+                SET status = ?,
+                    completion_summary = CASE WHEN completion_summary = '' THEN ? ELSE completion_summary END,
+                    updated_at = ?
+                WHERE plan_id = ?
+                """,
+                ("done" if ok else "failed", summary_payload, now, plan_id),
             )
             # Proactive notification + unseen task notification linked to conversation_id
             try:
@@ -650,4 +768,82 @@ def self_build_feature(
         "status": "building",
         "ci_watch_started": ci_watch_started,
         "max_ci_retries": MAX_CI_RETRIES,
+    }
+
+
+def resume_unfinished_plans(
+    conn: sqlite3.Connection,
+    *,
+    start_ci_watch: bool = True,
+) -> dict[str, Any]:
+    """Scan for uncompleted self_build_plans and resume CI watchers, finalize completed jobs, or re-queue missing jobs."""
+    init_db(conn)
+    rows = conn.execute(
+        """
+        SELECT plan_id, title, scope, technical_spec, test_plan, status, job_id, conversation_id
+        FROM self_build_plans
+        WHERE status IN ('building', 'ci_watching')
+        ORDER BY updated_at ASC
+        """
+    ).fetchall()
+
+    db_path = _get_db_path(conn)
+    gh_token = _read_secret(conn, "github_token", "GITHUB_TOKEN", "/run/secrets/github_token") if rows else ""
+
+    completed: list[str] = []
+    resumed_watchers: list[str] = []
+    requeued: list[str] = []
+
+    for row in rows:
+        pid, title, scope, technical_spec, test_plan, _status, job_id, conv_id = row
+        job = antigravity_orchestrator.get_job(conn, job_id) if job_id else None
+
+        if job and job.get("status") in ("done", "failed"):
+            ok_flag = job["status"] == "done"
+            summary_txt = str(job.get("result_summary") or f"Build job {job_id} {job['status']}.")
+            complete_job(conn, job_id, ok_flag, summary_txt, plan_id=pid)
+            completed.append(pid)
+            continue
+
+        active_job_id = job_id
+        if not job:
+            prompt = _build_agy_prompt(title, scope, technical_spec, test_plan)
+            new_job = antigravity_orchestrator.create_job(
+                conn,
+                target="homelab",
+                title=f"Self-Build (Resumed): {title}"[:120],
+                prompt=prompt,
+                status="queued",
+                conversation_id=conv_id or "",
+            )
+            active_job_id = new_job["job_id"]
+            conn.execute(
+                "UPDATE self_build_plans SET status = 'building', job_id = ?, updated_at = ? WHERE plan_id = ?",
+                (active_job_id, time.time(), pid),
+            )
+            conn.commit()
+            requeued.append(pid)
+        else:
+            resumed_watchers.append(pid)
+
+        if start_ci_watch and db_path and db_path != ":memory:":
+            with _WATCHERS_LOCK:
+                existing = _ACTIVE_WATCHERS.get(pid)
+                if existing is None or not existing.is_alive():
+                    t = threading.Thread(
+                        target=_ci_watch_and_self_heal,
+                        args=(db_path, pid, active_job_id, title, conv_id or "", gh_token),
+                        daemon=True,
+                        name=f"self-builder-ci-{pid}",
+                    )
+                    _ACTIVE_WATCHERS[pid] = t
+                    t.start()
+
+    return {
+        "ok": True,
+        "scanned": len(rows),
+        "resumed": len(resumed_watchers) + len(requeued),
+        "completed": completed,
+        "resumed_watchers": resumed_watchers,
+        "requeued": requeued,
     }

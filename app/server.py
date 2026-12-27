@@ -3144,7 +3144,7 @@ class Handler(BaseHTTPRequestHandler):
                 with DB_LOCK:
                     conn = db_connect()
                     try:
-                        completed_job = antigravity_orchestrator.complete_job(conn, jid, ok_flag, summary_txt)
+                        completed_job = self_builder.complete_job(conn, jid, ok_flag, summary_txt)
                         simmu_power_suite.push_alert(
                             conn,
                             source="Antigravity Orchestrator",
@@ -5047,6 +5047,12 @@ def main():
     simmu_power_suite.init_db(conn)
     antigravity_orchestrator.init_db(conn)
     self_builder.init_db(conn)
+    try:
+        resume_res = self_builder.resume_unfinished_plans(conn)
+        if resume_res.get("scanned"):
+            print(f"Self-Builder startup resume: {resume_res}", flush=True)
+    except Exception as exc:
+        print(f"Self-Builder startup resume warning: {exc}", flush=True)
     conn.close()
     simmu_power_suite.start_background_workers(db_connect, DB_LOCK, wajo_fo_mcp)
     oauth_manager.start_token_refresher(db_connect, DB_LOCK, interval_sec=21600)
