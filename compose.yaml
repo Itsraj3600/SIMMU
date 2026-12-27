@@ -31,6 +31,8 @@ services:
       SIMMU_WINDOWS_BRIDGE_URL: http://100.98.67.23:18877
       SIMMU_MAINTENANCE_URL: http://host.docker.internal:18878
       SIMMU_HOMELAB_DAEMON_URL: http://host.docker.internal:18879/v1/call
+      SIMMU_BROWSER_URL: http://simmu-browser:18880
+      SIMMU_BROWSER_NOVNC_URL: http://100.86.4.2:6080/vnc.html
       SIMMU_LOCAL_LLM_URL: http://host.docker.internal:11435
       SIMMU_LOCAL_LLM_MODEL: simmu-local
       SIMMU_LOCAL_LLM_TIMEOUT: "110"
@@ -63,6 +65,36 @@ services:
       - google_oauth_client_secret
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    stop_grace_period: 10s
+
+  simmu-browser:
+    build:
+      context: ./browser
+      dockerfile: Dockerfile
+    image: simmu-browser:local
+    container_name: simmu-browser
+    restart: unless-stopped
+    init: true
+    shm_size: "512m"
+    mem_limit: 1024m
+    cpus: 1.5
+    environment:
+      BROWSER_API_PORT: "18880"
+      BROWSER_PROFILE_DIR: /profile
+    ports:
+      - "100.86.4.2:6080:6080"
+    networks:
+      - homelab
+    volumes:
+      - /srv/homelab-data/simmu/browser-profile:/profile
+    secrets:
+      - homelab_daemon_token
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18880/health', timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3

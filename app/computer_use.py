@@ -43,14 +43,84 @@ HUMAN_TAKEOVER_PATTERNS = re.compile(
 )
 _SAFE_KEY_NAME_RE = re.compile(r"^[a-z0-9_]{2,64}$")
 DEFAULT_SECRETS_DIR = Path(os.environ.get("SIMMU_SECRETS_DIR", "/opt/homelab/secrets/simmu"))
+HOMELAB_BROWSER_URL = os.environ.get("SIMMU_BROWSER_URL", "http://simmu-browser:18880").rstrip("/")
+HOMELAB_BROWSER_NOVNC_URL = os.environ.get("SIMMU_BROWSER_NOVNC_URL", "http://100.86.4.2:6080")
+KIRATSPC_PROBE_HOST = os.environ.get("SIMMU_WINDOWS_BRIDGE_URL", "http://100.98.67.23:18877").rstrip("/")
 
 
-def start_session(monitor_id: int = 0, allow_input: bool = False, device: str = "KiratsPC") -> dict[str, Any]:
+def _read_browser_token() -> str:
+    for candidate in (
+        Path("/run/secrets/homelab_daemon_token"),
+        DEFAULT_SECRETS_DIR / "homelab_daemon_token",
+    ):
+        try:
+            if candidate.exists():
+                val = candidate.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+    return os.environ.get("SIMMU_BROWSER_TOKEN", "").strip()
+
+
+def probe_kiratspc_online(timeout: float = 1.5) -> bool:
+    """Fast 1.5s probe to check if KiratsPC bridge (:18877) is reachable."""
+    try:
+        req = Request(f"{KIRATSPC_PROBE_HOST}/health", method="GET")
+        with urlopen(req, timeout=timeout) as resp:
+            return 200 <= getattr(resp, "status", 200) < 500
+    except Exception:
+        return False
+
+
+def homelab_browser_call(tool: str, args: dict[str, Any] | None = None, timeout: float = 30.0) -> dict[str, Any]:
+    """Call the 24/7 Homelab Playwright Browser container over internal Docker network."""
+    token = _read_browser_token()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = Request(
+        f"{HOMELAB_BROWSER_URL}/v1/call",
+        data=json.dumps({"tool": tool, "args": args or {}}).encode("utf-8"),
+        method="POST",
+        headers=headers,
+    )
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception as exc:
+        return {"ok": False, "error": f"homelab_browser_unreachable:{exc}"}
+
+
+def _dispatch_device_tool(device: str, tool: str, args: dict[str, Any] | None = None, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    """Route UI/browser tool call to KiratsPC or 24/7 Homelab Browser."""
+    if device == "homelab_browser":
+        return homelab_browser_call(tool, args or {})
+    return tools_infra.kiratspc_call(tool, args or {}, conn=conn)
+
+
+def start_session(
+    monitor_id: int = 0,
+    allow_input: bool = False,
+    device: str = "auto",
+    probe_fn=None,
+) -> dict[str, Any]:
     global _ACTIVE_SESSION
+    requested = (device or "auto").strip()
+    notice = ""
+    effective_device = requested
+    if requested.lower() in ("auto", "kiratspc"):
+        checker = probe_fn or probe_kiratspc_online
+        if checker():
+            effective_device = "KiratsPC"
+        else:
+            effective_device = "homelab_browser"
+            notice = "KiratsPC is offline — switched to 24/7 Homelab Browser"
     with _LOCK:
         _ACTIVE_SESSION = {
             "session_id": str(uuid.uuid4()),
-            "device": device,
+            "device": effective_device,
+            "requested_device": requested,
             "monitor_id": int(monitor_id),
             "allow_input": bool(allow_input),
             "paused": False,
@@ -58,6 +128,10 @@ def start_session(monitor_id: int = 0, allow_input: bool = False, device: str = 
             "started_at": time.time(),
             "steps_executed": 0,
         }
+        if notice:
+            _ACTIVE_SESSION["notice"] = notice
+        if effective_device == "homelab_browser":
+            _ACTIVE_SESSION["takeover_url"] = HOMELAB_BROWSER_NOVNC_URL
         return dict(_ACTIVE_SESSION)
 
 
@@ -140,9 +214,9 @@ def execute_ui_tool(tool_name: str, args: dict[str, Any] | None = None) -> dict[
             latency_ms=int((time.perf_counter() - t0) * 1000),
         )
 
-    # Dispatch to Simmu Desktop Rust daemon
+    # Dispatch to Simmu Desktop Rust daemon or 24/7 Homelab Browser
     daemon_tool = "screenshot" if tool_name == "ui_observe_screen" else tool_name
-    res = tools_infra.kiratspc_call(daemon_tool, {"monitor_id": sess["monitor_id"], **clean_args})
+    res = _dispatch_device_tool(sess["device"], daemon_tool, {"monitor_id": sess["monitor_id"], **clean_args})
     with _LOCK:
         if _ACTIVE_SESSION:
             _ACTIVE_SESSION["steps_executed"] += 1
@@ -228,14 +302,25 @@ def observe_screen_vision(
     conn: sqlite3.Connection | None = None,
     vision_fn=None,
 ) -> dict[str, Any]:
-    """Capture a live screenshot from KiratsPC and describe UI elements + takeover prompts."""
+    """Capture a live screenshot from active device (KiratsPC or homelab_browser) and analyze with Vision."""
     t0 = time.perf_counter()
-    res = tools_infra.kiratspc_call("screenshot", {}, conn=conn)
+    sess = get_session()
+    device = (sess or {}).get("device") or "KiratsPC"
+    res = _dispatch_device_tool(device, "screenshot", {}, conn=conn)
+    if not res.get("ok") and device == "KiratsPC":
+        # Automatic failover to 24/7 Homelab Browser if KiratsPC timed out / went offline
+        res = homelab_browser_call("screenshot", {})
+        if res.get("ok"):
+            device = "homelab_browser"
+            with _LOCK:
+                if _ACTIVE_SESSION:
+                    _ACTIVE_SESSION["device"] = "homelab_browser"
+                    _ACTIVE_SESSION["takeover_url"] = HOMELAB_BROWSER_NOVNC_URL
     if not res.get("ok"):
         return mcp_safety.verified_response(
             ok=False,
             verified=False,
-            error=str(res.get("error") or "Failed to capture KiratsPC screenshot."),
+            error=str(res.get("error") or f"Failed to capture {device} screenshot."),
             latency_ms=int((time.perf_counter() - t0) * 1000),
         )
     raw_data = res.get("data")
@@ -261,16 +346,24 @@ def observe_screen_vision(
     if needs_takeover:
         pause_session()
 
+    data_out: dict[str, Any] = {
+        "device": device,
+        "goal": goal,
+        "description": description,
+        "needs_human_takeover": needs_takeover,
+        "has_screenshot": bool(img_b64),
+    }
+    if needs_takeover and device == "homelab_browser":
+        data_out["takeover_url"] = HOMELAB_BROWSER_NOVNC_URL
+        data_out["takeover_instructions"] = (
+            f"Sign in via private Tailscale noVNC at {HOMELAB_BROWSER_NOVNC_URL} and reply 'done'."
+        )
+
     return mcp_safety.verified_response(
         ok=True,
         verified=True,
-        verification_detail="Captured KiratsPC screenshot and analyzed with Vision",
-        data={
-            "goal": goal,
-            "description": description,
-            "needs_human_takeover": needs_takeover,
-            "has_screenshot": bool(img_b64),
-        },
+        verification_detail=f"Captured {device} screenshot and analyzed with Vision",
+        data=data_out,
         latency_ms=int((time.perf_counter() - t0) * 1000),
     )
 
@@ -314,7 +407,9 @@ def perform_ui_action(
         url = (text or "").strip()
         if not url:
             return mcp_safety.verified_response(ok=False, verified=False, error="open_url requires text=<url>")
-        exec_res = tools_infra.kiratspc_call("open_url", {"url": url}, conn=conn)
+        sess = get_session()
+        device = (sess or {}).get("device") or "KiratsPC"
+        exec_res = _dispatch_device_tool(device, "open_url", {"url": url}, conn=conn)
     else:
         tool_map = {
             "click": ("ui_click", {"x": x, "y": y, "button": "left"}),

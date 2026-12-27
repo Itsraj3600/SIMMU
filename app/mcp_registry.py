@@ -1002,7 +1002,7 @@ def dispatch_tool(conn: sqlite3.Connection, tool_name: str, args: dict[str, Any]
         return tools_infra.kiratspc_call(pc_tool, pc_args, conn=conn)
     if tool_name == "ui_start_session":
         sess = computer_use.start_session(
-            device=str((args or {}).get("device") or "KiratsPC"),
+            device=str((args or {}).get("device") or "auto"),
             allow_input=bool((args or {}).get("allow_input", True)),
         )
         return {"ok": True, "verified": True, "data": sess}

@@ -502,10 +502,11 @@ class TestSelfBuilder(unittest.TestCase):
         ):
             self.assertIn(expected, active_names)
 
-        # Start visible UI session
-        start_res = mcp_registry.dispatch_tool(
-            self.conn, "ui_start_session", {"device": "KiratsPC", "allow_input": True}
-        )
+        # Start visible UI session (with KiratsPC online)
+        with patch.object(computer_use, "probe_kiratspc_online", return_value=True):
+            start_res = mcp_registry.dispatch_tool(
+                self.conn, "ui_start_session", {"device": "KiratsPC", "allow_input": True}
+            )
         self.assertTrue(start_res["ok"])
         self.assertTrue(computer_use.get_session()["active"])
 
@@ -557,6 +558,35 @@ class TestSelfBuilder(unittest.TestCase):
             self.assertEqual(secret_file.read_text(encoding="utf-8").strip(), raw_secret)
             mode = stat.S_IMODE(secret_file.stat().st_mode)
             self.assertEqual(mode, 0o600)
+
+    def test_computer_use_auto_failover_to_homelab_browser(self):
+        import computer_use
+        from unittest.mock import patch
+
+        # When KiratsPC is offline, start_session("auto") switches to homelab_browser
+        sess = computer_use.start_session(device="auto", allow_input=True, probe_fn=lambda: False)
+        self.assertEqual(sess["device"], "homelab_browser")
+        self.assertIn("KiratsPC is offline", sess.get("notice", ""))
+        self.assertIn("100.86.4.2:6080", sess.get("takeover_url", ""))
+
+        # Login/CAPTCHA on homelab_browser pauses with private Tailscale noVNC takeover URL
+        with patch.object(
+            computer_use,
+            "homelab_browser_call",
+            return_value={"ok": True, "data": {"image_base64": "aGVsbG8=", "mime_type": "image/png"}},
+        ):
+            obs = computer_use.observe_screen_vision(
+                goal="Sign in to Kaggle",
+                conn=self.conn,
+                vision_fn=lambda img, g: "Kaggle Login page with 2FA verification code prompt",
+            )
+            self.assertTrue(obs["ok"])
+            self.assertEqual(obs["data"]["device"], "homelab_browser")
+            self.assertTrue(obs["data"]["needs_human_takeover"])
+            self.assertIn("100.86.4.2:6080", obs["data"].get("takeover_url", ""))
+            self.assertTrue(computer_use.get_session()["paused"])
+
+        computer_use.stop_session()
 
 
 if __name__ == "__main__":
