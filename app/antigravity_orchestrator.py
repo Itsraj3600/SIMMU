@@ -384,9 +384,24 @@ def claim_next_job(conn: sqlite3.Connection, target: str) -> dict[str, Any] | No
     return {"job_id": job_id, "target": tgt, "title": title, "prompt": prompt, "conversation_id": conv_id or ""}
 
 
+_APPARMOR_WARNING_RE = re.compile(
+    r"^warning:\s*--mode\s+auto\s+is\s+not\s+available:.*apparmor.*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_agy_warnings(text: str) -> str:
+    """Remove noisy agy CLI startup warnings (e.g. AppArmor userns) from summaries."""
+    cleaned = [
+        line for line in text.splitlines()
+        if not _APPARMOR_WARNING_RE.match(line.strip())
+    ]
+    return "\n".join(cleaned).strip()
+
+
 def sanitize_result_summary(raw: str) -> str:
-    """Strip raw NDJSON step_update blobs and extract clean human-readable text_delta/summary."""
-    text = (raw or "").strip()
+    """Strip raw NDJSON step_update blobs and agy AppArmor warnings from summaries."""
+    text = _strip_agy_warnings((raw or "").strip())
     if not text:
         return ""
     if '"event":"step_update"' in text or '"text_delta"' in text or (text.startswith("{") and "\n{" in text):
@@ -394,7 +409,7 @@ def sanitize_result_summary(raw: str) -> str:
         plain: list[str] = []
         for line in text.splitlines():
             s = line.strip()
-            if not s:
+            if not s or _APPARMOR_WARNING_RE.match(s):
                 continue
             if s.startswith("{") and s.endswith("}"):
                 try:
@@ -422,9 +437,9 @@ def sanitize_result_summary(raw: str) -> str:
             if not s.startswith("{"):
                 plain.append(s)
         if deltas:
-            return "".join(deltas).strip()[:4000]
+            return _strip_agy_warnings("".join(deltas).strip())[:4000]
         if plain:
-            return "\n".join(plain).strip()[:4000]
+            return _strip_agy_warnings("\n".join(plain).strip())[:4000]
     return text[:4000]
 
 

@@ -34,7 +34,7 @@ class TestMcpRegistryAndPolicy(unittest.TestCase):
 
     def test_all_27_modules_present(self) -> None:
         modules = mcp_registry.list_modules(self.conn)
-        self.assertEqual(len(modules), 28)
+        self.assertEqual(len(modules), 29)
         ids = {m["id"] for m in modules}
         self.assertIn("gmail", ids)
         self.assertIn("composio", ids)
@@ -176,6 +176,23 @@ class TestMcpRegistryAndPolicy(unittest.TestCase):
         stopped = computer_use.emergency_stop_takeover()
         self.assertTrue(stopped["stopped"])
         self.assertIsNone(computer_use.get_session())
+
+    def test_sanitize_result_summary_strips_apparmor_warning(self) -> None:
+        import antigravity_orchestrator
+        raw = (
+            "warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces "
+            "(kernel.apparmor_restrict_unprivileged_userns = 1; fix: sudo sysctl -w "
+            "kernel.apparmor_restrict_unprivileged_userns=0 or add an AppArmor profile granting userns); "
+            "continuing in the default mode.\n"
+            "All tests passed and simmu-api rebuilt."
+        )
+        cleaned = antigravity_orchestrator.sanitize_result_summary(raw)
+        self.assertEqual(cleaned, "All tests passed and simmu-api rebuilt.")
+        only_warn = (
+            "warning: --mode auto is not available: AppArmor restricts unprivileged user namespaces; "
+            "continuing in the default mode."
+        )
+        self.assertEqual(antigravity_orchestrator.sanitize_result_summary(only_warn), "")
 
 
 if __name__ == "__main__":
