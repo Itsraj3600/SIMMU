@@ -2,8 +2,10 @@
 """Simmu AI gateway: authenticated local API, shared SQLite memory, provider fallback."""
 from __future__ import annotations
 
+import base64
 import hmac
 import hashlib
+import html as _html
 import secrets
 import json
 import os
@@ -242,6 +244,88 @@ def human_override_device_policy(device_id: str, capability: str, operation: str
 
 
 CHARTER_PATH = Path(__file__).resolve().parent / "simmu_operating_charter.txt"
+
+# ── Defensive Security Hardening: Rate Limiting & Attachment Validation ──
+_RATE_LIMIT_LOCK = threading.Lock()
+_RATE_LIMIT_BUCKETS: dict[tuple[str, str], list[float]] = {}
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB decoded limit
+AUTH_FAIL_MAX = 15
+AUTH_FAIL_WINDOW_SEC = 300
+
+
+def reset_rate_limits() -> None:
+    """Clear in-memory rate-limit state (used by unit tests)."""
+    with _RATE_LIMIT_LOCK:
+        _RATE_LIMIT_BUCKETS.clear()
+
+
+def check_rate_limit(bucket: str, client_ip: str, max_requests: int, window_seconds: int) -> bool:
+    """Return True if request is allowed, False if rate-limited."""
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    key = (bucket, client_ip or "unknown")
+    with _RATE_LIMIT_LOCK:
+        hits = [t for t in _RATE_LIMIT_BUCKETS.get(key, []) if t > cutoff]
+        if len(hits) >= max_requests:
+            _RATE_LIMIT_BUCKETS[key] = hits
+            return False
+        hits.append(now)
+        _RATE_LIMIT_BUCKETS[key] = hits
+        return True
+
+
+def record_auth_failure(client_ip: str) -> int:
+    """Record a 401 auth failure for client_ip and return recent failure count."""
+    now = time.monotonic()
+    cutoff = now - AUTH_FAIL_WINDOW_SEC
+    key = ("auth_fail", client_ip or "unknown")
+    with _RATE_LIMIT_LOCK:
+        hits = [t for t in _RATE_LIMIT_BUCKETS.get(key, []) if t > cutoff]
+        hits.append(now)
+        _RATE_LIMIT_BUCKETS[key] = hits
+        return len(hits)
+
+
+def is_auth_locked_out(client_ip: str) -> bool:
+    """Return True if client_ip has exceeded failed auth threshold."""
+    now = time.monotonic()
+    cutoff = now - AUTH_FAIL_WINDOW_SEC
+    key = ("auth_fail", client_ip or "unknown")
+    with _RATE_LIMIT_LOCK:
+        hits = [t for t in _RATE_LIMIT_BUCKETS.get(key, []) if t > cutoff]
+        _RATE_LIMIT_BUCKETS[key] = hits
+        return len(hits) >= AUTH_FAIL_MAX
+
+
+def validate_chat_attachment(data_base64: str, declared_mime: str = "") -> tuple[bool, str, str]:
+    """Validate chat image/PDF attachment by magic bytes and max decoded size.
+
+    Returns (ok, detected_mime_or_error, clean_base64).
+    """
+    if not isinstance(data_base64, str) or not data_base64.strip():
+        return False, "empty_attachment", ""
+    cleaned = data_base64.strip()
+    if cleaned.startswith("data:") and "," in cleaned:
+        cleaned = cleaned.split(",", 1)[1].strip()
+    if len(cleaned) > int(MAX_ATTACHMENT_BYTES * 4 / 3) + 64:
+        return False, "attachment_too_large", ""
+    try:
+        raw = base64.b64decode(cleaned, validate=True)
+    except Exception:
+        return False, "invalid_base64", ""
+    if len(raw) == 0:
+        return False, "empty_attachment", ""
+    if len(raw) > MAX_ATTACHMENT_BYTES:
+        return False, "attachment_too_large", ""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True, "image/png", cleaned
+    if raw.startswith(b"\xff\xd8\xff"):
+        return True, "image/jpeg", cleaned
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return True, "image/webp", cleaned
+    if raw.startswith(b"%PDF-"):
+        return True, "application/pdf", cleaned
+    return False, "unsupported_file_magic", ""
 
 
 def load_operating_charter() -> str:
@@ -1432,13 +1516,35 @@ class Handler(BaseHTTPRequestHandler):
         # Never log request bodies, headers, prompts, or provider responses.
         return
 
+    def _client_ip(self) -> str:
+        cf_ip = (self.headers.get("CF-Connecting-IP") or "").strip()
+        if cf_ip:
+            return cf_ip
+        xff = (self.headers.get("X-Forwarded-For") or "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+        return str((self.client_address[0] if self.client_address else "unknown"))
+
+    def _send_security_headers(self, *, is_html: bool = False):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        if is_html:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            )
+
     def send_json(self, status: int, data: dict):
+        if status == 401:
+            record_auth_failure(self._client_ip())
         raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
+        self._send_security_headers(is_html=False)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -1628,6 +1734,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "public, max-age=300")
+        self._send_security_headers(is_html=True)
         self.end_headers()
         if not head_only:
             self.wfile.write(data)
@@ -1839,6 +1946,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         oauth_start_match = re.fullmatch(r"/api/oauth/(google|microsoft|github)/start", path)
         if oauth_start_match:
+            if not check_rate_limit("oauth", self._client_ip(), 20, 60):
+                self.send_json(429, {"error": "rate_limited"})
+                return
+            if is_auth_locked_out(self._client_ip()):
+                self.send_json(429, {"error": "too_many_auth_failures"})
+                return
             authorization = self.headers.get("Authorization", "").strip()
             q_token = (query.get("token") or [""])[0].strip()
             if not authorization and q_token:
@@ -1867,19 +1980,23 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_response(302)
                     self.send_header("Location", target_url)
                     self.send_header("Cache-Control", "no-store")
+                    self._send_security_headers(is_html=False)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 err_txt = str(res.get("error") or f"{prov.title()} OAuth is not configured.")
+                safe_prov = _html.escape(prov.title())
+                safe_err = _html.escape(err_txt)
                 html = (
                     f"<!doctype html><html><body style='background:#0b0c10;color:#e5e7eb;font-family:sans-serif;padding:40px;max-width:640px;margin:0 auto'>"
-                    f"<h2 style='color:#f87171'>{prov.title()} Connect Setup Needed</h2>"
-                    f"<p>{err_txt}</p></body></html>"
+                    f"<h2 style='color:#f87171'>{safe_prov} Connect Setup Needed</h2>"
+                    f"<p>{safe_err}</p></body></html>"
                 )
                 data = html.encode("utf-8")
                 self.send_response(400)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
+                self._send_security_headers(is_html=True)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -1888,14 +2005,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         oauth_cb_match = re.fullmatch(r"/api/oauth/(google|microsoft|github)/callback", path)
         if oauth_cb_match:
+            if not check_rate_limit("oauth", self._client_ip(), 20, 60):
+                self.send_json(429, {"error": "rate_limited"})
+                return
             prov = oauth_cb_match.group(1)
+            safe_prov = _html.escape(prov.title())
             code = (query.get("code") or [""])[0]
             err = (query.get("error") or [""])[0]
             if err or not code:
-                html = f"<html><body style='background:#0b0c10;color:#f87171;font-family:sans-serif;padding:40px'><h2>{prov.title()} sign-in cancelled</h2><p>{err or 'Missing OAuth code.'}</p></body></html>"
+                safe_err = _html.escape(err or "Missing OAuth code.")
+                html = f"<html><body style='background:#0b0c10;color:#f87171;font-family:sans-serif;padding:40px'><h2>{safe_prov} sign-in cancelled</h2><p>{safe_err}</p></body></html>"
                 data = html.encode("utf-8")
                 self.send_response(400)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self._send_security_headers(is_html=True)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -1912,14 +2036,18 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     conn.close()
             if res.get("ok"):
-                html = f"<html><body style='background:#0b0c10;color:#34d399;font-family:sans-serif;padding:40px'><h2>{prov.title()} connected!</h2><p>Account: {res.get('email_or_handle')}</p><p>You can return to SIMMU now.</p></body></html>"
+                safe_handle = _html.escape(str(res.get("email_or_handle") or ""))
+                html = f"<html><body style='background:#0b0c10;color:#34d399;font-family:sans-serif;padding:40px'><h2>{safe_prov} connected!</h2><p>Account: {safe_handle}</p><p>You can return to SIMMU now.</p></body></html>"
                 code_http = 200
             else:
-                html = f"<html><body style='background:#0b0c10;color:#f87171;font-family:sans-serif;padding:40px'><h2>{prov.title()} sign-in failed</h2><p>{res.get('error')}</p></body></html>"
+                safe_err = _html.escape(str(res.get("error") or "OAuth exchange failed."))
+                html = f"<html><body style='background:#0b0c10;color:#f87171;font-family:sans-serif;padding:40px'><h2>{safe_prov} sign-in failed</h2><p>{safe_err}</p></body></html>"
                 code_http = 400
             data = html.encode("utf-8")
             self.send_response(code_http)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self._send_security_headers(is_html=True)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -2947,6 +3075,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(404, {"error": "not_found"})
             return
         authorization = self.headers.get("Authorization", "")
+        if is_auth_locked_out(self._client_ip()):
+            self.send_json(429, {"error": "too_many_auth_failures"})
+            return
+        if path == "/v1/pair" and not check_rate_limit("pair", self._client_ip(), 10, 60):
+            self.send_json(429, {"error": "rate_limited"})
+            return
         if path in ("/v1/admin/pairing-code", "/v1/admin/revoke-device", "/v1/admin/sdcp/primary", "/v1/admin/sdcp/commands", "/v1/desktop/emergency-stop") and not is_admin(authorization):
             self.send_json(401, {"error": "unauthorized"})
             return
@@ -3987,20 +4121,25 @@ class Handler(BaseHTTPRequestHandler):
         raw_images = body.get("images") if isinstance(body.get("images"), list) else []
         image_vision_summary = ""
         if raw_images:
+            validated_images = []
+            for img in raw_images[:3]:
+                if isinstance(img, dict) and img.get("data_base64"):
+                    ok_img, mime_or_err, clean_b64 = validate_chat_attachment(
+                        str(img["data_base64"]),
+                        str(img.get("mime_type") or ""),
+                    )
+                    if not ok_img:
+                        self.send_json(400, {"error": "invalid_attachment", "detail": mime_or_err})
+                        return
+                    validated_images.append({"mimeType": mime_or_err, "data": clean_b64})
             if request_id:
                 wajo_fo_mcp.update_progress(request_id, "Analyzing attached screenshot…", "Inspecting attached image with Gemini Vision")
             try:
                 gkey = read_secret("gemini_api_key")
-                if gkey:
+                if gkey and validated_images:
                     v_parts = [{"text": f"Describe everything visible in this image/screenshot accurately (especially any UI elements, error messages, or text) to help answer Kirat's message: {message.strip()}"}]
-                    for img in raw_images[:3]:
-                        if isinstance(img, dict) and img.get("data_base64"):
-                            v_parts.append({
-                                "inlineData": {
-                                    "mimeType": str(img.get("mime_type") or "image/jpeg"),
-                                    "data": str(img["data_base64"]),
-                                }
-                            })
+                    for v_img in validated_images:
+                        v_parts.append({"inlineData": v_img})
                     v_req = Request(
                         f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gkey}",
                         data=json.dumps({"contents": [{"parts": v_parts}]}).encode("utf-8"),

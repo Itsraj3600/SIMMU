@@ -1,0 +1,18 @@
+# Environment & secrets
+.env
+.env.*
+*.p12
+*.jks
+*.keystore
+*.pem
+*.key
+client_secret_*.json
+secrets/
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.venv*/
+*.db
+*.sqlite
+*.sqlite3
