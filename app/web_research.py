@@ -89,26 +89,72 @@ def verify_and_save_tavily_key(conn: sqlite3.Connection, api_key: str) -> dict[s
 
 
 def extract_urls(message: str) -> list[str]:
-    return [u.rstrip(".,;:") for u in URL_PATTERN.findall(message or "")][:2]
+    seen: list[str] = []
+    for u in URL_PATTERN.findall(message or ""):
+        cleaned = u.rstrip(".,;:!?)]}")
+        if cleaned and cleaned not in seen:
+            seen.append(cleaned)
+        if len(seen) >= 3:
+            break
+    return seen
 
 
 def needs_tavily_search(message: str) -> bool:
     return bool(WEB_SEARCH_PATTERN.search(message or ""))
 
 
-def fetch_jina_markdown(url: str, max_chars: int = 7000) -> str:
-    target = JINA_READER_PREFIX + url
-    req = Request(
-        target,
-        method="GET",
-        headers={
-            "Accept": "text/plain, text/markdown",
-            "User-Agent": "Simmu-Personal-AI/1.0",
-        },
-    )
-    with urlopen(req, timeout=22) as resp:
-        raw = resp.read().decode("utf-8", errors="replace").strip()
-        return raw[:max_chars]
+def _strip_html_to_text(html: str) -> str:
+    text = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", html)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def fetch_jina_markdown(url: str, max_chars: int = 7000, api_key: str = "") -> str:
+    cleaned_url = (url or "").strip()
+    if not cleaned_url:
+        return ""
+    if not re.match(r"^https?://", cleaned_url, re.IGNORECASE):
+        cleaned_url = "https://" + cleaned_url
+    target = JINA_READER_PREFIX + cleaned_url
+    headers = {
+        "Accept": "text/markdown, text/plain;q=0.9",
+        "User-Agent": "Simmu-Personal-AI/2.0",
+        "X-Return-Format": "markdown",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        req = Request(target, method="GET", headers=headers)
+        try:
+            with urlopen(req, timeout=22) as resp:
+                raw = resp.read().decode("utf-8", errors="replace").strip()
+                if raw:
+                    return raw[:max_chars]
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(0.3)
+    # Fallback to direct HTTP fetch so webpages are never silently skipped
+    try:
+        req = Request(cleaned_url, method="GET", headers={"User-Agent": "Simmu-Personal-AI/2.0"})
+        with urlopen(req, timeout=15) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            return _strip_html_to_text(body)[:max_chars]
+    except Exception:
+        if last_exc is not None:
+            raise last_exc
+        return ""
+
+
+def web_fetch_url(url: str, max_chars: int = 7000, api_key: str = "") -> dict[str, Any]:
+    """Fetch a URL via Jina Reader with automatic direct-HTTP fallback."""
+    try:
+        content = fetch_jina_markdown(url, max_chars=max_chars, api_key=api_key)
+        return {"ok": bool(content), "url": url, "source": "jina_reader", "content": content}
+    except Exception as exc:
+        return {"ok": False, "url": url, "error": str(exc)}
 
 
 def tavily_search(conn: sqlite3.Connection, query: str, max_results: int = 5) -> str:

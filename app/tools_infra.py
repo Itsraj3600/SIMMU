@@ -557,3 +557,169 @@ def chromecast_tv_execute(conn: sqlite3.Connection, action: str, args: dict[str,
     if action == "reboot":
         return _run_cmd(["adb", "-s", target, "reboot"])
     return {"ok": False, "error": f"Unsupported chromecast_tv action: {action}"}
+
+
+# ── Free GPU, Sandbox & Missing-Key Discovery Tools ──────────────────────────
+
+FREE_SERVICE_KEY_SPECS: list[dict[str, Any]] = [
+    {"service": "openrouter", "key_name": "openrouter_api_key", "env_vars": ("OPENROUTER_API_KEY",), "category": "free_llm", "signup_url": "https://openrouter.ai/keys"},
+    {"service": "cerebras", "key_name": "cerebras_api_key", "env_vars": ("CEREBRAS_API_KEY",), "category": "free_llm", "signup_url": "https://cloud.cerebras.ai"},
+    {"service": "sambanova", "key_name": "sambanova_api_key", "env_vars": ("SAMBANOVA_API_KEY",), "category": "free_llm", "signup_url": "https://cloud.sambanova.ai"},
+    {"service": "mistral", "key_name": "mistral_api_key", "env_vars": ("MISTRAL_API_KEY",), "category": "free_llm", "signup_url": "https://console.mistral.ai"},
+    {"service": "huggingface", "key_name": "huggingface_api_key", "env_vars": ("HF_TOKEN", "HUGGINGFACE_API_KEY"), "category": "free_llm", "signup_url": "https://huggingface.co/settings/tokens"},
+    {"service": "github_models", "key_name": "github_models_token", "env_vars": ("GITHUB_MODELS_TOKEN", "GITHUB_TOKEN"), "category": "free_llm", "signup_url": "https://github.com/settings/tokens"},
+    {"service": "kaggle", "key_name": "kaggle_api_key", "env_vars": ("KAGGLE_KEY",), "category": "free_gpu", "signup_url": "https://www.kaggle.com/settings"},
+    {"service": "modal", "key_name": "modal_token_secret", "env_vars": ("MODAL_TOKEN_SECRET",), "category": "free_gpu", "signup_url": "https://modal.com/settings"},
+    {"service": "e2b", "key_name": "e2b_api_key", "env_vars": ("E2B_API_KEY",), "category": "free_sandbox", "signup_url": "https://e2b.dev/dashboard"},
+    {"service": "tavily", "key_name": "tavily_api_key", "env_vars": ("TAVILY_API_KEY",), "category": "web_research", "signup_url": "https://app.tavily.com"},
+    {"service": "jina", "key_name": "jina_api_key", "env_vars": ("JINA_API_KEY",), "category": "web_research", "signup_url": "https://jina.ai/reader"},
+]
+
+_SANDBOX_DANGEROUS_RE = re.compile(
+    r"(?:rm\s+-rf\s+/|\bmkfs\b|\bdd\s+if=|\bshutdown\b|\breboot\b|systemctl\s+(?:stop|disable)\s+openvpn)",
+    re.IGNORECASE,
+)
+
+
+def _lookup_service_key(conn: sqlite3.Connection | None, key_name: str, env_vars: tuple[str, ...] = ()) -> str:
+    try:
+        import vault_store
+        return vault_store.get_service_key(conn, key_name, env_vars)
+    except Exception:
+        for ev in env_vars:
+            val = os.environ.get(ev, "").strip()
+            if val:
+                return val
+        return ""
+
+
+def list_missing_free_service_keys(conn: sqlite3.Connection | None = None, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Report which free LLM / GPU / sandbox API keys are configured vs missing (never returns secrets)."""
+    configured: list[dict[str, str]] = []
+    missing: list[dict[str, str]] = []
+    for spec in FREE_SERVICE_KEY_SPECS:
+        val = _lookup_service_key(conn, spec["key_name"], spec["env_vars"])
+        entry = {
+            "service": spec["service"],
+            "key_name": spec["key_name"],
+            "category": spec["category"],
+            "signup_url": spec["signup_url"],
+        }
+        if val:
+            configured.append(entry)
+        else:
+            missing.append(entry)
+    return {
+        "ok": True,
+        "configured_count": len(configured),
+        "missing_count": len(missing),
+        "configured": configured,
+        "missing": missing,
+    }
+
+
+def homelab_sandbox_run(conn: sqlite3.Connection | None, args: dict[str, Any]) -> dict[str, Any]:
+    """Run a short Python or Bash snippet safely in a bounded local subprocess sandbox."""
+    code = str((args or {}).get("code") or "").strip()
+    language = str((args or {}).get("language") or "python").strip().lower()
+    timeout = max(1, min(int((args or {}).get("timeout") or 15), 60))
+    if not code:
+        return {"ok": False, "error": "code is required"}
+    if _SANDBOX_DANGEROUS_RE.search(code):
+        return {"ok": False, "error": "Blocked potentially destructive command in homelab_sandbox_run."}
+    if language in ("py", "python", "python3"):
+        cmd = ["python3", "-I", "-c", code]
+    elif language in ("sh", "bash"):
+        cmd = ["bash", "-c", code]
+    else:
+        return {"ok": False, "error": f"Unsupported sandbox language: {language}"}
+    res = _run_cmd(cmd, timeout=timeout)
+    res["sandbox"] = "homelab_local"
+    res["language"] = language
+    return res
+
+
+def kaggle_gpu_run(conn: sqlite3.Connection | None, args: dict[str, Any]) -> dict[str, Any]:
+    """Trigger or check a Kaggle GPU kernel via Kaggle REST API."""
+    api_key = _lookup_service_key(conn, "kaggle_api_key", ("KAGGLE_KEY",))
+    username = _lookup_service_key(conn, "kaggle_username", ("KAGGLE_USERNAME",))
+    if not api_key or not username:
+        return {
+            "ok": False,
+            "missing_key": True,
+            "required_keys": ["kaggle_username", "kaggle_api_key"],
+            "signup_url": "https://www.kaggle.com/settings",
+            "error": "Kaggle credentials not configured (set kaggle_username and kaggle_api_key).",
+        }
+    import base64
+    kernel_slug = str((args or {}).get("kernel_slug") or "").strip()
+    if not kernel_slug:
+        return {"ok": False, "error": "kernel_slug (e.g. 'user/notebook-slug') is required"}
+    auth = base64.b64encode(f"{username}:{api_key}".encode("utf-8")).decode("ascii")
+    url = f"https://www.kaggle.com/api/v1/kernels/status?userName={username}&kernelSlug={kernel_slug.split('/')[-1]}"
+    req = Request(url, method="GET", headers={"Authorization": f"Basic {auth}", "Accept": "application/json"})
+    try:
+        with urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return {"ok": True, "provider": "kaggle_gpu", "kernel_slug": kernel_slug, "status": data}
+    except Exception as exc:
+        return {"ok": False, "provider": "kaggle_gpu", "error": str(exc)}
+
+
+def modal_gpu_run(conn: sqlite3.Connection | None, args: dict[str, Any]) -> dict[str, Any]:
+    """Invoke a Modal GPU webhook endpoint using Modal token credentials."""
+    token_secret = _lookup_service_key(conn, "modal_token_secret", ("MODAL_TOKEN_SECRET",))
+    if not token_secret:
+        return {
+            "ok": False,
+            "missing_key": True,
+            "required_keys": ["modal_token_secret"],
+            "signup_url": "https://modal.com/settings",
+            "error": "Modal credentials not configured (set modal_token_secret).",
+        }
+    endpoint_url = str((args or {}).get("endpoint_url") or os.environ.get("MODAL_GPU_ENDPOINT", "")).strip()
+    if not endpoint_url:
+        return {"ok": False, "error": "endpoint_url is required (or set MODAL_GPU_ENDPOINT)."}
+    payload = json.dumps((args or {}).get("payload") or {"code": (args or {}).get("code", "")}).encode("utf-8")
+    req = Request(
+        endpoint_url,
+        data=payload,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token_secret}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        return {"ok": True, "provider": "modal_gpu", "response": raw[:4000]}
+    except Exception as exc:
+        return {"ok": False, "provider": "modal_gpu", "error": str(exc)}
+
+
+def e2b_sandbox_run(conn: sqlite3.Connection | None, args: dict[str, Any]) -> dict[str, Any]:
+    """Create or run code in an E2B cloud sandbox via E2B REST API."""
+    api_key = _lookup_service_key(conn, "e2b_api_key", ("E2B_API_KEY",))
+    if not api_key:
+        return {
+            "ok": False,
+            "missing_key": True,
+            "required_keys": ["e2b_api_key"],
+            "signup_url": "https://e2b.dev/dashboard",
+            "error": "E2B API key not configured (set e2b_api_key).",
+        }
+    template = str((args or {}).get("template") or "base").strip()
+    payload = json.dumps({"templateID": template, "timeout": 120}).encode("utf-8")
+    req = Request(
+        "https://api.e2b.dev/sandboxes",
+        data=payload,
+        method="POST",
+        headers={"X-API-Key": api_key, "Content-Type": "application/json"},
+    )
+    try:
+        with urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return {"ok": True, "provider": "e2b_sandbox", "sandbox": data}
+    except Exception as exc:
+        return {"ok": False, "provider": "e2b_sandbox", "error": str(exc)}

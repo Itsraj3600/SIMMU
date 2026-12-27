@@ -452,6 +452,22 @@ MODULE_DEFINITIONS: list[dict[str, Any]] = [
         ],
     },
     {
+        "id": "free_gpu_sandbox",
+        "name": "Free GPU & Code Sandboxes",
+        "category": "Device & Infra",
+        "requires_network": False,
+        "tier": "autonomous",
+        "config_keys": ["kaggle_api_key", "modal_token_secret", "e2b_api_key"],
+        "description": "Local homelab sandbox plus free cloud GPU/sandbox runners (Kaggle, Modal, E2B) and missing-key checker.",
+        "tools": [
+            {"name": "homelab_sandbox_run", "description": "Run Python or Bash snippet in a bounded local sandbox", "tier": "autonomous"},
+            {"name": "kaggle_gpu_run", "description": "Trigger/check a free Kaggle GPU kernel", "tier": "autonomous"},
+            {"name": "modal_gpu_run", "description": "Invoke a Modal GPU webhook endpoint", "tier": "autonomous"},
+            {"name": "e2b_sandbox_run", "description": "Run code in a free E2B cloud sandbox", "tier": "autonomous"},
+            {"name": "list_missing_free_service_keys", "description": "List configured vs missing free LLM/GPU/sandbox API keys", "tier": "autonomous"},
+        ],
+    },
+    {
         "id": "android_shizuku",
         "name": "Android Shizuku (kirats-s24)",
         "category": "Device & Infra",
@@ -1032,6 +1048,16 @@ def dispatch_tool(conn: sqlite3.Connection, tool_name: str, args: dict[str, Any]
         return tools_composio.execute_tool(conn, tool_name, args)
     if tool_name.startswith("tv_"):
         return tools_infra.chromecast_tv_execute(conn, tool_name.removeprefix("tv_"), args)
+    if tool_name == "homelab_sandbox_run":
+        return tools_infra.homelab_sandbox_run(conn, args)
+    if tool_name == "kaggle_gpu_run":
+        return tools_infra.kaggle_gpu_run(conn, args)
+    if tool_name == "modal_gpu_run":
+        return tools_infra.modal_gpu_run(conn, args)
+    if tool_name == "e2b_sandbox_run":
+        return tools_infra.e2b_sandbox_run(conn, args)
+    if tool_name == "list_missing_free_service_keys":
+        return tools_infra.list_missing_free_service_keys(conn, args)
     if tool_name == "memory_recall":
         q = str(args.get("query", "")).strip()
         try:

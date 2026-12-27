@@ -345,6 +345,15 @@ def _call_gemini_tools(
     return {"content": "\n".join(texts).strip(), "tool_calls": parsed_calls, "model": model}
 
 
+def validate_timestamp_drift(ts_unix: float, max_skew_seconds: float = 300.0) -> tuple[bool, float]:
+    """Validate that a unix timestamp is not wildly skewed (clock hijack / drift guard)."""
+    try:
+        skew = abs(time.time() - float(ts_unix))
+    except (TypeError, ValueError):
+        return False, float("inf")
+    return skew <= max_skew_seconds, skew
+
+
 def _default_llm_step(
     *,
     messages: list[dict[str, Any]],
@@ -397,6 +406,56 @@ def _default_llm_step(
                     extra_headers={"HTTP-Referer": "https://simmu.kirxt.xyz", "X-Title": "SIMMU"},
                 )
                 res["provider"] = "openrouter"
+                return res
+            if prov == "cerebras" and api_keys.get("cerebras"):
+                res = _call_openai_compat_tools(
+                    url="https://api.cerebras.ai/v1/chat/completions",
+                    api_key=api_keys["cerebras"],
+                    model=os.environ.get("CEREBRAS_MODEL", "llama-3.3-70b"),
+                    messages=messages,
+                    tools=tools,
+                )
+                res["provider"] = "cerebras"
+                return res
+            if prov == "sambanova" and api_keys.get("sambanova"):
+                res = _call_openai_compat_tools(
+                    url="https://api.sambanova.ai/v1/chat/completions",
+                    api_key=api_keys["sambanova"],
+                    model=os.environ.get("SAMBANOVA_MODEL", "Meta-Llama-3.3-70B-Instruct"),
+                    messages=messages,
+                    tools=tools,
+                )
+                res["provider"] = "sambanova"
+                return res
+            if prov == "mistral" and api_keys.get("mistral"):
+                res = _call_openai_compat_tools(
+                    url="https://api.mistral.ai/v1/chat/completions",
+                    api_key=api_keys["mistral"],
+                    model=os.environ.get("MISTRAL_MODEL", "mistral-small-latest"),
+                    messages=messages,
+                    tools=tools,
+                )
+                res["provider"] = "mistral"
+                return res
+            if prov == "huggingface" and api_keys.get("huggingface"):
+                res = _call_openai_compat_tools(
+                    url="https://router.huggingface.co/v1/chat/completions",
+                    api_key=api_keys["huggingface"],
+                    model=os.environ.get("HF_MODEL", "Qwen/Qwen2.5-72B-Instruct"),
+                    messages=messages,
+                    tools=tools,
+                )
+                res["provider"] = "huggingface"
+                return res
+            if prov == "github_models" and api_keys.get("github_models"):
+                res = _call_openai_compat_tools(
+                    url="https://models.inference.ai.azure.com/chat/completions",
+                    api_key=api_keys["github_models"],
+                    model=os.environ.get("GITHUB_MODELS_MODEL", "gpt-4o-mini"),
+                    messages=messages,
+                    tools=tools,
+                )
+                res["provider"] = "github_models"
                 return res
         except (HTTPError, URLError, Exception) as exc:
             last_err = exc

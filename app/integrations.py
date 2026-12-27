@@ -140,11 +140,14 @@ def build_live_context(message: str, location: str = DEFAULT_LOCATION, timezone_
     tools = []
     context = []
     # Require an explicit clock/date question. A casual phrase like "spend time with me"
-    # must never hijack an ordinary conversation into a clock response.
-    time_terms = (r"\b(what time is it|what's the time|current time|time right now|time in [a-z .'-]+|what is today's date|what date is it|today's date|what day is it)\b",
-                  r"(अभी कितने बजे|कितने बजे हैं|समय क्या हुआ|आज कौन सा दिन है|आज की तारीख क्या है)",
-                  r"(ਹੁਣ ਕਿੰਨੇ ਵਜੇ|ਕਿੰਨੇ ਵਜੇ ਹਨ|ਸਮਾਂ ਕੀ ਹੋਇਆ|ਅੱਜ ਕਿਹੜਾ ਦਿਨ ਹੈ|ਅੱਜ ਦੀ ਤਾਰੀਖ ਕੀ ਹੈ)")
-    if any(re.search(p, low, re.I) for p in time_terms):
+    # or a task containing "time in the logs" must never hijack an ordinary conversation.
+    time_terms = (
+        r"\b(what time is it|what's the time|current time|time right now|what is today's date|what date is it|today's date|what day is it)\b",
+        r"^(?:what(?:'s| is)(?: the)?\s+)?(?:current\s+)?time\s+in\s+[a-z][a-z .'-]{1,40}[?.!,\s]*$",
+        r"(अभी कितने बजे|कितने बजे हैं|समय क्या हुआ|आज कौन सा दिन है|आज की तारीख क्या है)",
+        r"(ਹੁਣ ਕਿੰਨੇ ਵਜੇ|ਕਿੰਨੇ ਵਜੇ ਹਨ|ਸਮਾਂ ਕੀ ਹੋਇਆ|ਅੱਜ ਕਿਹੜਾ ਦਿਨ ਹੈ|ਅੱਜ ਦੀ ਤਾਰੀਖ ਕੀ ਹੈ)",
+    )
+    if len(low) <= 100 and not re.search(r"https?://", low) and any(re.search(p, low, re.I) for p in time_terms):
         try:
             now = datetime.now(ZoneInfo(timezone_name))
             context.append(f"AUTHORITATIVE LOCAL CLOCK ({timezone_name}): {now.strftime('%A, %B %d, %Y; %I:%M %p %Z')}. Current ISO timestamp: {now.isoformat()}.")
@@ -175,10 +178,25 @@ def build_live_context(message: str, location: str = DEFAULT_LOCATION, timezone_
     return "\n\n".join(context), tools
 
 
+_CLOCK_HIJACK_BLOCK_RE = re.compile(
+    r"https?://|\b(check|fix|run|search|read|summarize|open|build|create|send|email|docker|plex|homelab|logs?|error|script|code|gpu|sandbox|container|file)\b",
+    re.IGNORECASE,
+)
+
+
 def direct_clock_response(message: str, timezone_name: str = DEFAULT_TIMEZONE, location: str = DEFAULT_LOCATION) -> str | None:
     """Exact local clock response for simple clock/date questions; avoids LLM timezone hallucinations."""
-    low = message.lower().strip()
-    if not re.search(r"\b(what time is it|what's the time|current time|time right now|time in [a-z .'-]+|what is today's date|what date is it|today's date|what day is it)\b|अभी कितने बजे|कितने बजे हैं|समय क्या हुआ|आज कौन सा दिन है|आज की तारीख क्या है|ਹੁਣ ਕਿੰਨੇ ਵਜੇ|ਕਿੰਨੇ ਵਜੇ ਹਨ|ਸਮਾਂ ਕੀ ਹੋਇਆ|ਅੱਜ ਕਿਹੜਾ ਦਿਨ ਹੈ|ਅੱਜ ਦੀ ਤਾਰੀਖ ਕੀ ਹੈ", low, re.I):
+    low = (message or "").lower().strip()
+    if not low or len(low) > 85 or _CLOCK_HIJACK_BLOCK_RE.search(low):
+        return None
+    if not re.search(
+        r"\b(what time is it|what's the time|current time|time right now|what is today's date|what date is it|today's date|what day is it)\b|"
+        r"^(?:what(?:'s| is)(?: the)?\s+)?(?:current\s+)?time\s+in\s+[a-z][a-z .'-]{1,40}[?.!,\s]*$|"
+        r"अभी कितने बजे|कितने बजे हैं|समय क्या हुआ|आज कौन सा दिन है|आज की तारीख क्या है|"
+        r"ਹੁਣ ਕਿੰਨੇ ਵਜੇ|ਕਿੰਨੇ ਵਜੇ ਹਨ|ਸਮਾਂ ਕੀ ਹੋਇਆ|ਅੱਜ ਕਿਹੜਾ ਦਿਨ ਹੈ|ਅੱਜ ਦੀ ਤਾਰੀਖ ਕੀ ਹੈ",
+        low,
+        re.I,
+    ):
         return None
     # Resolve an explicitly requested city/country to its actual IANA timezone.
     explicit = re.search(r"\b(?:in|at)\s+([a-z][a-z .'-]{1,50}?)(?:\s+(?:right now|currently|today|now))?[?.!,]*$", low, re.I)

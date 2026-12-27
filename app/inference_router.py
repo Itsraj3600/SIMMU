@@ -89,7 +89,55 @@ def _unpack_call_result(result, default_provider):
     return default_provider, result, False
 
 
-ZERO_COST_PROVIDERS = ("gemini", "groq", "openrouter")
+FREE_LLM_PROVIDERS: dict[str, dict[str, str]] = {
+    "openrouter": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "default_model": "meta-llama/llama-3.3-70b-instruct:free",
+        "env_var": "OPENROUTER_API_KEY",
+        "key_name": "openrouter_api_key",
+    },
+    "cerebras": {
+        "url": "https://api.cerebras.ai/v1/chat/completions",
+        "default_model": "llama-3.3-70b",
+        "env_var": "CEREBRAS_API_KEY",
+        "key_name": "cerebras_api_key",
+    },
+    "sambanova": {
+        "url": "https://api.sambanova.ai/v1/chat/completions",
+        "default_model": "Meta-Llama-3.3-70B-Instruct",
+        "env_var": "SAMBANOVA_API_KEY",
+        "key_name": "sambanova_api_key",
+    },
+    "mistral": {
+        "url": "https://api.mistral.ai/v1/chat/completions",
+        "default_model": "mistral-small-latest",
+        "env_var": "MISTRAL_API_KEY",
+        "key_name": "mistral_api_key",
+    },
+    "huggingface": {
+        "url": "https://router.huggingface.co/v1/chat/completions",
+        "default_model": "Qwen/Qwen2.5-72B-Instruct",
+        "env_var": "HF_TOKEN",
+        "key_name": "huggingface_api_key",
+    },
+    "github_models": {
+        "url": "https://models.inference.ai.azure.com/chat/completions",
+        "default_model": "gpt-4o-mini",
+        "env_var": "GITHUB_MODELS_TOKEN",
+        "key_name": "github_models_token",
+    },
+}
+
+ZERO_COST_PROVIDERS = (
+    "gemini",
+    "groq",
+    "openrouter",
+    "cerebras",
+    "sambanova",
+    "mistral",
+    "huggingface",
+    "github_models",
+)
 THINK_MODES = frozenset({"think", "deep", "reasoning"})
 
 
@@ -225,11 +273,94 @@ def fast_path_chat(
     return None
 
 
+def call_free_llm_provider(
+    provider: str,
+    messages: list[dict],
+    api_key: str,
+    *,
+    model: str | None = None,
+    temperature: float = 0.6,
+    max_tokens: int = 512,
+    timeout: int = 20,
+) -> dict:
+    """Call one of the 6 OpenAI-compatible free LLM providers."""
+    from urllib.request import Request, urlopen
+
+    prov = (provider or "").strip().lower()
+    cfg = FREE_LLM_PROVIDERS.get(prov)
+    if not cfg:
+        raise RouteError(f"unsupported_free_provider:{prov}")
+    if not (api_key or "").strip():
+        raise RouteError(f"missing_api_key:{prov}")
+
+    chosen_model = (model or "").strip() or cfg["default_model"]
+    payload = json.dumps({
+        "model": chosen_model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }).encode("utf-8")
+    headers = {
+        "Authorization": f"Bearer {api_key.strip()}",
+        "Content-Type": "application/json",
+        "User-Agent": "SIMMU-Router/2.0",
+    }
+    if prov == "openrouter":
+        headers["HTTP-Referer"] = "https://simmu.kirxt.xyz"
+        headers["X-Title"] = "SIMMU"
+
+    req = Request(cfg["url"], data=payload, method="POST", headers=headers)
+    with urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    answer = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
+    if not answer:
+        raise RouteError(f"empty_response:{prov}")
+    return {"provider": prov, "model": chosen_model, "answer": answer, "fallback_used": False}
+
+
+def call_free_llm_with_fallback(
+    messages: list[dict],
+    api_keys: dict[str, str],
+    *,
+    preferred_provider: str | None = None,
+    temperature: float = 0.6,
+    max_tokens: int = 512,
+) -> dict:
+    """Try configured free LLM providers in order with automatic fallback."""
+    order = resolve_provider_order(
+        provider_override=preferred_provider,
+        configured=tuple(FREE_LLM_PROVIDERS.keys()),
+    )
+    last_err: Exception | None = None
+    tried = 0
+    for prov in order:
+        key = (api_keys.get(prov) or "").strip()
+        if not key:
+            continue
+        tried += 1
+        try:
+            res = call_free_llm_provider(
+                prov,
+                messages,
+                key,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            res["fallback_used"] = tried > 1
+            return res
+        except Exception as exc:
+            last_err = exc
+            continue
+    if tried == 0:
+        raise RouteError("no_free_llm_provider_configured")
+    raise RouteError(f"all_free_llm_providers_failed:{last_err}")
+
+
 def resolve_provider_order(provider_override: str | None = None, configured: list[str] | tuple[str, ...] | None = None) -> list[str]:
-    """Return ordered list of zero-cost providers honoring explicit user overrides (auto, gemini, groq, openrouter)."""
+    """Return ordered list of zero-cost providers honoring explicit user overrides."""
     pool = list(configured) if configured else list(ZERO_COST_PROVIDERS)
     override = (provider_override or "auto").strip().lower()
-    if override in ("gemini", "groq", "openrouter"):
+    if override in ZERO_COST_PROVIDERS:
         rest = [p for p in pool if p != override]
         return [override] + rest
     return pool

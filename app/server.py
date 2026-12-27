@@ -2149,11 +2149,11 @@ class Handler(BaseHTTPRequestHandler):
             "/v1/homelab/docker/logs",
             "/v1/homelab/tailscale/status",
         )
-        if path not in ("/v1/self", "/v1/skills", "/v1/approvals", "/v1/tools", "/v1/tasks", "/v1/preferences", "/v1/providers", "/v1/vault/records", "/v1/sdcp/devices", "/v1/sdcp/commands", "/v1/permissions", "/v1/desktop/approvals", "/v1/conversations", "/v1/mcp/wajo-fo/status", "/v1/integrations/tavily/status", "/v1/integrations/cloud/status", "/v1/osint/status", "/v1/presence", "/v1/alerts", "/v1/audit", "/v1/antigravity/jobs", "/v1/antigravity/jobs/next", *homelab_read_paths) and not command_status_path and not desktop_approval_match and not conversation_match and not homelab_logs_match and not chat_progress_match:
+        if path not in ("/v1/self", "/v1/skills", "/v1/approvals", "/v1/tools", "/v1/tools/missing_keys", "/v1/tasks", "/v1/preferences", "/v1/providers", "/v1/vault/records", "/v1/sdcp/devices", "/v1/sdcp/commands", "/v1/permissions", "/v1/desktop/approvals", "/v1/conversations", "/v1/mcp/wajo-fo/status", "/v1/integrations/tavily/status", "/v1/integrations/cloud/status", "/v1/osint/status", "/v1/presence", "/v1/alerts", "/v1/audit", "/v1/antigravity/jobs", "/v1/antigravity/jobs/next", *homelab_read_paths) and not command_status_path and not desktop_approval_match and not conversation_match and not homelab_logs_match and not chat_progress_match:
             self.send_json(404, {"error": "not_found"})
             return
         authorization = self.headers.get("Authorization", "")
-        allow_admin_read = command_status_path or path in ("/v1/permissions", "/v1/sdcp/commands", "/v1/conversations", "/v1/mcp/wajo-fo/status", "/v1/integrations/tavily/status", "/v1/integrations/cloud/status", "/v1/osint/status", "/v1/presence", "/v1/alerts", "/v1/audit", "/v1/antigravity/jobs", "/v1/antigravity/jobs/next", *homelab_read_paths) or conversation_match is not None or homelab_logs_match is not None or chat_progress_match is not None
+        allow_admin_read = command_status_path or path in ("/v1/tools/missing_keys", "/v1/permissions", "/v1/sdcp/commands", "/v1/conversations", "/v1/mcp/wajo-fo/status", "/v1/integrations/tavily/status", "/v1/integrations/cloud/status", "/v1/osint/status", "/v1/presence", "/v1/alerts", "/v1/audit", "/v1/antigravity/jobs", "/v1/antigravity/jobs/next", *homelab_read_paths) or conversation_match is not None or homelab_logs_match is not None or chat_progress_match is not None
         if not (auth_ok(authorization) or (allow_admin_read and is_admin(authorization))):
             self.send_json(401, {"error": "unauthorized"})
             return
@@ -2191,6 +2191,15 @@ class Handler(BaseHTTPRequestHandler):
                 conn = db_connect()
                 try:
                     self.send_json(200, {"events": simmu_power_suite.list_audit(conn)})
+                finally:
+                    conn.close()
+            return
+        if path == "/v1/tools/missing_keys":
+            import tools_infra as _tools_infra
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    self.send_json(200, _tools_infra.list_missing_free_service_keys(conn))
                 finally:
                     conn.close()
             return
@@ -2956,21 +2965,26 @@ class Handler(BaseHTTPRequestHandler):
             if not task_text:
                 self.send_json(400, {"ok": False, "error": "task_required"})
                 return
-            live_keys = {
-                "gemini": read_secret("gemini_api_key"),
-                "groq": read_secret("groq_api_key"),
-                "openrouter": read_secret("openrouter_api_key"),
-            }
             with DB_LOCK:
                 conn = db_connect()
                 try:
+                    live_keys = {
+                        "gemini": read_secret("gemini_api_key"),
+                        "groq": read_secret("groq_api_key"),
+                        "openrouter": read_secret("openrouter_api_key") or vault_store.get_service_key(conn, "openrouter_api_key", ("OPENROUTER_API_KEY",)),
+                        "cerebras": read_secret("cerebras_api_key") or vault_store.get_service_key(conn, "cerebras_api_key", ("CEREBRAS_API_KEY",)),
+                        "sambanova": read_secret("sambanova_api_key") or vault_store.get_service_key(conn, "sambanova_api_key", ("SAMBANOVA_API_KEY",)),
+                        "mistral": read_secret("mistral_api_key") or vault_store.get_service_key(conn, "mistral_api_key", ("MISTRAL_API_KEY",)),
+                        "huggingface": read_secret("huggingface_api_key") or vault_store.get_service_key(conn, "huggingface_api_key", ("HF_TOKEN", "HUGGINGFACE_API_KEY")),
+                        "github_models": read_secret("github_models_token") or vault_store.get_service_key(conn, "github_models_token", ("GITHUB_MODELS_TOKEN", "GITHUB_TOKEN")),
+                    }
                     res = agent_loop.run_agent_loop(
                         conn,
                         message=task_text,
                         history=[],
                         system_prompt=SYSTEM_PROMPT,
                         api_keys=live_keys,
-                        provider_order=["gemini", "groq", "openrouter"],
+                        provider_order=["gemini", "groq", "openrouter", "cerebras", "sambanova", "mistral", "huggingface", "github_models"],
                         conversation_id=conv_id,
                         process_approved=confirm_granted,
                     )
@@ -3070,7 +3084,7 @@ class Handler(BaseHTTPRequestHandler):
         command_complete_match = re.fullmatch(r"/v1/sdcp/commands/([0-9a-f-]{36})/(complete|result|ack)", path)
         agy_complete_match = re.fullmatch(r"/v1/antigravity/jobs/([0-9a-f-]{36})/complete", path)
         agy_progress_match = re.fullmatch(r"/v1/antigravity/jobs/([0-9a-f-]{36})/progress", path)
-        allowed = ("/v1/chat", "/v1/approvals", "/v1/tools/execute", "/v1/tasks", "/v1/pair", "/v1/admin/pairing-code", "/v1/admin/revoke-device", "/v1/admin/sdcp/primary", "/v1/vault/records", "/v1/sdcp/heartbeat", "/v1/sdcp/commands", "/v1/sdcp/commands/next", "/v1/sdcp/commands/result", "/v1/sdcp/session/close", "/v1/admin/sdcp/commands", "/v1/admin/sdcp/commands/next", "/v1/admin/sdcp/commands/result", "/v1/desktop/approvals", "/v1/desktop/claim", "/v1/desktop/grants/verify", "/v1/desktop/grants/consume", "/v1/desktop/grants/check", "/v1/desktop/grants/finish", "/v1/desktop/emergency-stop", "/v1/homelab/maintenance/preview", "/v1/homelab/maintenance/execute", "/v1/mcp/wajo-fo/auth-url", "/v1/mcp/wajo-fo/disconnect", "/v1/mcp/wajo-fo/confirm", "/v1/integrations/tavily/key", "/v1/integrations/cloud/key", "/v1/audio/transcribe", "/v1/audio/tts", "/v1/cloud/embed", "/v1/cloud/rerank", "/v1/cloud/guard", "/v1/integrations/numverify/key", "/v1/osint/lookup", "/v1/presence", "/v1/alerts/dismiss", "/v1/webhooks/alert", "/v1/routines/shift-prep", "/v1/sandbox/run")
+        allowed = ("/v1/chat", "/v1/inference", "/v1/approvals", "/v1/tools/execute", "/v1/tasks", "/v1/pair", "/v1/admin/pairing-code", "/v1/admin/revoke-device", "/v1/admin/sdcp/primary", "/v1/vault/records", "/v1/sdcp/heartbeat", "/v1/sdcp/commands", "/v1/sdcp/commands/next", "/v1/sdcp/commands/result", "/v1/sdcp/session/close", "/v1/admin/sdcp/commands", "/v1/admin/sdcp/commands/next", "/v1/admin/sdcp/commands/result", "/v1/desktop/approvals", "/v1/desktop/claim", "/v1/desktop/grants/verify", "/v1/desktop/grants/consume", "/v1/desktop/grants/check", "/v1/desktop/grants/finish", "/v1/desktop/emergency-stop", "/v1/homelab/maintenance/preview", "/v1/homelab/maintenance/execute", "/v1/mcp/wajo-fo/auth-url", "/v1/mcp/wajo-fo/disconnect", "/v1/mcp/wajo-fo/confirm", "/v1/integrations/tavily/key", "/v1/integrations/cloud/key", "/v1/audio/transcribe", "/v1/audio/tts", "/v1/cloud/embed", "/v1/cloud/rerank", "/v1/cloud/guard", "/v1/integrations/numverify/key", "/v1/osint/lookup", "/v1/presence", "/v1/alerts/dismiss", "/v1/webhooks/alert", "/v1/routines/shift-prep", "/v1/sandbox/run")
         if path not in allowed and not command_complete_match and not agy_complete_match and not agy_progress_match:
             self.send_json(404, {"error": "not_found"})
             return
@@ -3203,6 +3217,36 @@ class Handler(BaseHTTPRequestHandler):
                     finally:
                         conn.close()
                 self.send_json(200, res)
+                return
+            if self.path == "/v1/inference":
+                prompt = str(body.get("prompt") or "").strip()
+                if not prompt:
+                    self.send_json(400, {"error": "prompt_required"})
+                    return
+                pref_provider = str(body.get("provider") or "auto").strip().lower()
+                with DB_LOCK:
+                    conn = db_connect()
+                    try:
+                        free_keys = {
+                            "openrouter": read_secret("openrouter_api_key") or vault_store.get_service_key(conn, "openrouter_api_key", ("OPENROUTER_API_KEY",)),
+                            "cerebras": read_secret("cerebras_api_key") or vault_store.get_service_key(conn, "cerebras_api_key", ("CEREBRAS_API_KEY",)),
+                            "sambanova": read_secret("sambanova_api_key") or vault_store.get_service_key(conn, "sambanova_api_key", ("SAMBANOVA_API_KEY",)),
+                            "mistral": read_secret("mistral_api_key") or vault_store.get_service_key(conn, "mistral_api_key", ("MISTRAL_API_KEY",)),
+                            "huggingface": read_secret("huggingface_api_key") or vault_store.get_service_key(conn, "huggingface_api_key", ("HF_TOKEN", "HUGGINGFACE_API_KEY")),
+                            "github_models": read_secret("github_models_token") or vault_store.get_service_key(conn, "github_models_token", ("GITHUB_MODELS_TOKEN", "GITHUB_TOKEN")),
+                        }
+                    finally:
+                        conn.close()
+                try:
+                    import inference_router as _ir
+                    result = _ir.call_free_llm_with_fallback(
+                        [{"role": "user", "content": prompt}],
+                        free_keys,
+                        preferred_provider=pref_provider,
+                    )
+                    self.send_json(200, {"ok": True, **result})
+                except Exception as exc:
+                    self.send_json(503, {"ok": False, "error": str(exc)})
                 return
             if self.path == "/v1/integrations/tavily/key":
                 api_key = str(body.get("api_key") or "").strip()

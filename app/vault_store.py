@@ -92,3 +92,51 @@ def list_records(conn, limit=200):
     return [{"record_id": r[0], "ciphertext": r[1], "nonce": r[2],
              "algorithm": r[3], "key_version": r[4], "created_at": r[5],
              "updated_at": r[6]} for r in rows]
+
+
+def _ensure_integrations_table(conn) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS simmu_integrations (
+        key_name TEXT PRIMARY KEY,
+        secret_value TEXT DEFAULT '',
+        updated_at REAL DEFAULT 0
+    )""")
+    conn.commit()
+
+
+def set_service_key(conn, key_name: str, value: str) -> dict:
+    """Store a service API key in simmu_integrations without logging plaintext."""
+    import time as _time
+    cleaned_name = re.sub(r"[^a-zA-Z0-9_.-]", "", str(key_name or "").strip())
+    if not cleaned_name:
+        raise ValueError("invalid_key_name")
+    cleaned_val = str(value or "").strip()
+    _ensure_integrations_table(conn)
+    conn.execute(
+        """INSERT INTO simmu_integrations (key_name, secret_value, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key_name) DO UPDATE SET secret_value=excluded.secret_value, updated_at=excluded.updated_at""",
+        (cleaned_name, cleaned_val, _time.time()),
+    )
+    conn.commit()
+    return {"key_name": cleaned_name, "configured": bool(cleaned_val)}
+
+
+def get_service_key(conn, key_name: str, env_vars: tuple[str, ...] = ()) -> str:
+    """Retrieve a service API key from simmu_integrations or fallback env vars."""
+    import os as _os
+    if conn is not None:
+        try:
+            _ensure_integrations_table(conn)
+            row = conn.execute(
+                "SELECT secret_value FROM simmu_integrations WHERE key_name = ?",
+                (key_name,),
+            ).fetchone()
+            if row and (row[0] or "").strip():
+                return str(row[0]).strip()
+        except Exception:
+            pass
+    for ev in env_vars:
+        val = _os.environ.get(ev, "").strip()
+        if val:
+            return val
+    return ""
