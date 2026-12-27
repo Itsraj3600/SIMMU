@@ -237,6 +237,38 @@ class TestAgentLoop(unittest.TestCase):
         self.assertTrue(any(t["name"] == "weather_forecast" and "parameters" in t for t in tools))
         self.assertTrue(any(t["name"] == "kiratspc_system_stats" for t in tools))
 
+    def test_operating_charter_loaded_verbatim_across_providers(self):
+        from pathlib import Path
+        charter_path = Path(__file__).resolve().parents[1] / "app" / "simmu_operating_charter.txt"
+        expected_charter = charter_path.read_text(encoding="utf-8").strip()
+        self.assertTrue(expected_charter.startswith("SIMMU — MASTER AUTHORITY, HUMAN-LEVEL OPERATION & EXECUTION POLICY"))
+        self.assertIn("Version 2.0 — Personal AI Agent Operating Charter", expected_charter)
+        self.assertIn("17. MODEL INDEPENDENCE", expected_charter)
+        self.assertTrue(expected_charter.endswith("Always respect the user's control."))
+
+        for provider in ("gemini", "groq", "openrouter", "nvidia"):
+            seen_prompts = []
+
+            def fake_llm(provider_order, messages, tools, api_keys, system_prompt, _p=provider):
+                seen_prompts.append((provider_order, system_prompt, messages[0]["content"]))
+                return {"content": "ok", "tool_calls": [], "provider": _p, "model": "test-model"}
+
+            res = agent_loop.run_agent_loop(
+                self.conn,
+                message="hello",
+                history=[],
+                system_prompt="BASE PERSONA",
+                api_keys={provider: "test-key"},
+                provider_order=[provider],
+                llm_caller=fake_llm,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(seen_prompts), 1)
+            _, eff_prompt, sys_msg = seen_prompts[0]
+            self.assertIn(expected_charter, eff_prompt)
+            self.assertIn(expected_charter, sys_msg)
+            self.assertIn("BASE PERSONA", eff_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

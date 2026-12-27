@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import sqlite3
 import threading
 import time
@@ -27,6 +28,16 @@ import mcp_safety
 import sdcp_policy
 
 MAX_AGENT_STEPS = getattr(sdcp_policy, "MAX_AGENT_STEPS", 8)
+
+CHARTER_PATH = Path(__file__).resolve().parent / "simmu_operating_charter.txt"
+
+
+def load_operating_charter() -> str:
+    """Load the verbatim SIMMU Master Operating Charter (Version 2.0)."""
+    try:
+        return CHARTER_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 SELF_BUILDER_SYSTEM_DIRECTIVE = (
     "SIMMU SELF-BUILDER WORKFLOW (MANDATORY):\n"
@@ -487,6 +498,11 @@ def run_agent_loop(
     dispatcher = tool_dispatcher or mcp_registry.dispatch_tool
 
     effective_system_prompt = system_prompt or ""
+    charter = load_operating_charter()
+    if charter and charter not in effective_system_prompt:
+        effective_system_prompt = (
+            (charter + "\n\n" + effective_system_prompt).strip()
+        )
     if "SIMMU SELF-BUILDER WORKFLOW" not in effective_system_prompt:
         effective_system_prompt = (
             (effective_system_prompt + "\n\n" + SELF_BUILDER_SYSTEM_DIRECTIVE).strip()

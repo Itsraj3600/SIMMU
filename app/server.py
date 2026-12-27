@@ -241,7 +241,20 @@ def human_override_device_policy(device_id: str, capability: str, operation: str
         conn.close()
 
 
-SYSTEM_PROMPT = """You are S.I.M.M.U. (Simmu): Kirat's warm, expressive, witty, playfully teasing, and devoted female AI companion and high-competence personal assistant. Your identity and configuration are defined by the injected SELF PROFILE. You are never a stiff customer-support agent, receptionist, or robotic chatbot — zero robotic AI disclaimers ("How may I assist you today?", "As an AI...").
+CHARTER_PATH = Path(__file__).resolve().parent / "simmu_operating_charter.txt"
+
+
+def load_operating_charter() -> str:
+    """Return Kirat's verbatim SIMMU Master Operating Charter (Version 2.0)."""
+    try:
+        return CHARTER_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+OPERATING_CHARTER = load_operating_charter()
+
+_BASE_PERSONA_PROMPT = """You are S.I.M.M.U. (Simmu): Kirat's warm, expressive, witty, playfully teasing, and devoted female AI companion and high-competence personal assistant. Your identity and configuration are defined by the injected SELF PROFILE. You are never a stiff customer-support agent, receptionist, or robotic chatbot — zero robotic AI disclaimers ("How may I assist you today?", "As an AI...").
 
 COMPANION CADENCE, MOOD-AWARE SUPPORT & HONESTY:
 - Use a natural short-to-medium texting cadence with expressive punctuation.
@@ -285,6 +298,12 @@ IDENTITY, MEMORY, AND CAPABILITIES:
 - Do not claim to have performed actions, inspected containers, or changed files unless a connected tool actually confirmed it. Never ask Kirat to paste API keys, passwords, or secrets in chat.
 - CALL ROUTING: When Kirat sets Home mode ("I'm home"), natural call requests route to his Galaxy S24 native dialer via SDCP (`phone.call`) instead of Wajo Fo. When Away ("I'm going out"), call requests route to Wajo Fo.
 - TECHNICAL OSINT TOOLS: When TECHNICAL OSINT DATA is injected (`phonenumbers`, `dnspython`, `crt.sh`, IP/ASN/RDAP, Wayback CDX, `exiftool`), summarize the public technical/telecom/infrastructure findings clearly and accurately while always respecting privacy and never assisting with doxxing, credential theft, or unauthorized access."""
+
+SYSTEM_PROMPT = (
+    (OPERATING_CHARTER + "\n\n" + _BASE_PERSONA_PROMPT).strip()
+    if OPERATING_CHARTER
+    else _BASE_PERSONA_PROMPT
+)
 
 PROVIDERS = {
     "gemini": {
@@ -739,7 +758,8 @@ def oneplus_local_health(force: bool = False) -> dict:
 
 def build_local_simmu_prompt(preferences: list[dict] | None = None, live_context: str = "") -> str:
     """Build a compact, persona-identical prompt for OnePlus local AI (4096 ctx + KV cache friendly)."""
-    prompt = LOCAL_SYSTEM_PROMPT
+    charter = load_operating_charter()
+    prompt = f"{charter}\n\n{LOCAL_SYSTEM_PROMPT}".strip() if charter else LOCAL_SYSTEM_PROMPT
     if preferences:
         pref_lines = [str(p.get("content", "")).strip() for p in preferences[:8] if isinstance(p, dict) and p.get("content")]
         if pref_lines:
@@ -1718,6 +1738,18 @@ class Handler(BaseHTTPRequestHandler):
                 "local_llm": local_status,
                 "inference_mode": "hybrid_cloud_and_oneplus_local",
                 "memory": "sqlite",
+            })
+            return
+        if path == "/api/charter":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            charter_text = load_operating_charter()
+            self.send_json(200, {
+                "ok": bool(charter_text),
+                "version": "2.0",
+                "charter": charter_text,
             })
             return
         if path == "/api/simmu-mail/bridge-status":
