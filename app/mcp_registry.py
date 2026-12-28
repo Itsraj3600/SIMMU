@@ -409,6 +409,7 @@ MODULE_DEFINITIONS: list[dict[str, Any]] = [
             {"name": "homelab_shell_exec", "description": "Run a privileged shell command on kirxt-homelab (guarded/Level 4)", "tier": "guarded"},
             {"name": "homelab_printer_status", "description": "Check live status and ink levels of Kirat's HP OfficeJet Pro 9010 (10.0.0.159)", "tier": "autonomous"},
             {"name": "homelab_print_text", "description": "Print a plain-text note, schedule, or briefing on Kirat's HP OfficeJet Pro 9010 via IPP", "tier": "guarded"},
+            {"name": "homelab_print_image", "description": "Print the attached photo/picture/PDF directly on Kirat's HP OfficeJet Pro 9010 via IPP", "tier": "guarded"},
             {"name": "self_plan_feature", "description": "Read-only discovery + Lead Architect plan for adding/fixing any SIMMU feature (backend, hardware/ADB/Bluetooth, or Android app)", "tier": "autonomous"},
             {"name": "self_build_feature", "description": "Queue an approved SIMMU Self-Builder implementation, test, deploy & CI-watch job on kirxt-homelab", "tier": "guarded"},
             {"name": "kiratspc_system_stats", "description": "Get live CPU, RAM, GPU, disk, and uptime stats from KiratsPC", "tier": "autonomous"},
@@ -883,6 +884,13 @@ TOOL_PARAM_SCHEMAS: dict[str, dict[str, Any]] = {
             "text": {"type": "string", "description": "Plain text content to print on the HP OfficeJet 9010"},
         },
         "required": ["text"],
+    },
+    "homelab_print_image": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "description": "Optional print job title (automatically prints the image attached to Kirat's chat message)"},
+        },
+        "required": [],
     },
     "kiratspc_launch_app": {"type": "object", "properties": {"app": {"type": "string", "description": "App name/executable (e.g. notepad, chrome, code, spotify, calc)"}}, "required": ["app"]},
     "kiratspc_open_url": {"type": "object", "properties": {"url": {"type": "string", "description": "URL to open on KiratsPC"}}, "required": ["url"]},

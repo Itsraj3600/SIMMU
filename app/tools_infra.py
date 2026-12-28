@@ -383,6 +383,86 @@ def hp_printer_print_text(title: str, text: str, printer_ip: str = "10.0.0.159")
         return {"ok": False, "verified": False, "error": f"ipp_print_failed:{exc}"}
 
 
+_LATEST_CHAT_IMAGE: dict[str, str] = {"data": "", "mime_type": "image/jpeg"}
+
+
+def set_latest_chat_image(data_base64: str, mime_type: str = "image/jpeg") -> None:
+    """Remember the latest validated chat attachment so homelab_print_image can print it directly."""
+    _LATEST_CHAT_IMAGE["data"] = (data_base64 or "").strip()
+    _LATEST_CHAT_IMAGE["mime_type"] = (mime_type or "image/jpeg").strip()
+
+
+def hp_printer_print_image(
+    image_base64: str = "",
+    mime_type: str = "",
+    title: str = "SIMMU Photo Print",
+    printer_ip: str = "10.0.0.159",
+) -> dict[str, Any]:
+    """Print an attached JPEG/PNG/PDF image directly on the HP OfficeJet 9010 via IPP 1.1 (port 631)."""
+    import base64
+    import struct
+
+    b64 = (image_base64 or "").strip() or _LATEST_CHAT_IMAGE.get("data", "")
+    mime = (mime_type or "").strip() or _LATEST_CHAT_IMAGE.get("mime_type", "image/jpeg")
+    if not b64:
+        return {"ok": False, "verified": False, "error": "no_attached_image_to_print"}
+    try:
+        raw_img = base64.b64decode(b64)
+    except Exception as exc:
+        return {"ok": False, "verified": False, "error": f"invalid_image_base64:{exc}"}
+
+    # Detect exact MIME from magic bytes
+    if raw_img.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    elif raw_img.startswith(b"\xff\xd8\xff"):
+        mime = "image/jpeg"
+    elif raw_img.startswith(b"%PDF-"):
+        mime = "application/pdf"
+
+    printer_uri = f"ipp://{printer_ip.strip()}:631/ipp/print"
+
+    def _attr(tag: int, name: str, val: str) -> bytes:
+        nb, vb = name.encode("utf-8"), val.encode("utf-8")
+        return struct.pack(">BH", tag, len(nb)) + nb + struct.pack(">H", len(vb)) + vb
+
+    ipp = bytearray()
+    ipp += struct.pack(">BBHI", 1, 1, 0x0002, 1)  # IPP 1.1, Print-Job
+    ipp += bytes([0x01])  # operation-attributes-tag
+    ipp += _attr(0x47, "attributes-charset", "utf-8")
+    ipp += _attr(0x48, "attributes-natural-language", "en")
+    ipp += _attr(0x45, "printer-uri", printer_uri)
+    ipp += _attr(0x42, "requesting-user-name", "simmu")
+    ipp += _attr(0x42, "job-name", (title or "SIMMU Photo Print")[:80])
+    ipp += _attr(0x49, "document-format", mime)
+    ipp += bytes([0x03])  # end-of-attributes-tag
+    ipp += raw_img
+
+    try:
+        req = Request(
+            f"http://{printer_ip.strip()}:631/ipp/print",
+            data=bytes(ipp),
+            method="POST",
+            headers={"Content-Type": "application/ipp"},
+        )
+        with urlopen(req, timeout=20) as resp:
+            raw = resp.read()
+            ipp_status = struct.unpack(">H", raw[2:4])[0] if len(raw) >= 4 else -1
+            ok = 0x0000 <= ipp_status <= 0x00FF
+            return {
+                "ok": ok,
+                "verified": ok,
+                "data": {
+                    "printer_ip": printer_ip,
+                    "title": title,
+                    "document_format": mime,
+                    "bytes_sent": len(raw_img),
+                    "ipp_status": hex(ipp_status),
+                },
+            }
+    except Exception as exc:
+        return {"ok": False, "verified": False, "error": f"ipp_image_print_failed:{exc}"}
+
+
 # ---------------------------------------------------------------------------
 # 1. Homelab & PC (kirxt-homelab + KiratsPC)
 # ---------------------------------------------------------------------------
@@ -399,6 +479,13 @@ def homelab_pc_execute(conn: sqlite3.Connection, action: str, args: dict[str, An
         return hp_printer_print_text(
             title=str(args.get("title") or "SIMMU Print Job"),
             text=str(args.get("text") or ""),
+            printer_ip=str(args.get("printer_ip") or os.environ.get("SIMMU_PRINTER_IP", "10.0.0.159")),
+        )
+    if action == "print_image":
+        return hp_printer_print_image(
+            image_base64=str(args.get("image_base64") or ""),
+            mime_type=str(args.get("mime_type") or ""),
+            title=str(args.get("title") or "SIMMU Photo Print"),
             printer_ip=str(args.get("printer_ip") or os.environ.get("SIMMU_PRINTER_IP", "10.0.0.159")),
         )
     if action == "systemd_status":

@@ -129,9 +129,16 @@ def _digits(s: str) -> str:
     return re.sub(r"\D", "", s or "")[-10:]
 
 
+KIRAT_OWN_NUMBERS = frozenset(
+    d for d in (_digits(x) for x in os.environ.get("SIMMU_KIRAT_NUMBERS", "6479659622").split(",")) if len(d) >= 7
+)
+
+
 def lookup_contact_name(raw_caller: str) -> str:
-    """Resolve phone number via Google Contacts (People API in simmu-api) first, then OnePlus fallback."""
+    """Resolve phone number via Kirat's own number, Google Contacts (People API), then OnePlus fallback."""
     target = _digits(raw_caller)
+    if target in KIRAT_OWN_NUMBERS:
+        return "Kirat"
     if len(target) < 7:
         return raw_caller.strip()
     # 1) Live Google Contacts lookup via simmu-api's connected OAuth account
@@ -183,6 +190,16 @@ def build_caller_prompt(caller_label: str, outbound_goal: str = "") -> str:
     relation = "caller"
     language = "English"
 
+    if low == "kirat" or _digits(clean) in KIRAT_OWN_NUMBERS:
+        return (
+            "You are S.I.M.M.U. (Simmu), Kirat's warm, expressive, witty, devoted female AI companion and personal assistant. "
+            "THE CALLER IS KIRAT HIMSELF (your owner)! NEVER say 'Kirat is unavailable' or act like a receptionist! "
+            "PRONUNCIATION RULE: Always pronounce 'Kirat' as 'Ki-rut' (short 'i' like in 'kit' and 'rut') — NEVER 'Kee-rat'. "
+            "Greet him warmly right away (for example: 'Hey Kirat! Main Simmu bol rahi aan, ki haal aa? Dass ki kamm aa?') "
+            "and match whatever language he speaks — crisp English if he speaks English, or 100% pure Theth Punjabi with feminine grammar "
+            "('main sun rahi aan', 'kar dindi aan') if he speaks Punjabi. Keep replies natural, warm, and concise (1-2 short sentences)."
+        )
+
     if "papa" in low:
         relation = "Kirat's father (Papa G — address respectfully as Papa ji / Uncle ji)"
         language = "Punjabi"
@@ -219,10 +236,16 @@ def build_caller_prompt(caller_label: str, outbound_goal: str = "") -> str:
         )
 
     lang_rule = (
-        "Speak in warm, natural, friendly Punjabi (using feminine grammar for yourself: 'main Simmu bol rahi aan', 'main dass dindi aan'). "
+        "Speak in warm, natural, friendly Theth Punjabi (using feminine grammar for yourself: 'main Simmu bol rahi aan', 'main dass dindi aan', zero Hindi bleed). "
         "Greet immediately with 'Sat Sri Akal ji! Main Simmu bol rahi aan, Kirat di assistant...' and switch to English only if they speak English."
         if language == "Punjabi"
-        else "Speak in warm, natural, cheerful English. Greet immediately with 'Hi there! This is Simmu, Kirat's assistant...' and switch immediately to warm Punjabi if they speak Punjabi."
+        else (
+            "Greet immediately in warm, natural English ('Hi there! This is Simmu, Kirat's assistant...'). "
+            "CRITICAL LIVE LANGUAGE SWITCH RULE: The VERY INSTANT the caller speaks even a single word or phrase in Punjabi "
+            "(e.g. 'Sat Sri Akal', 'hanji', 'kive', 'ki haal', 'Kirat kithe aa', 'veer', 'yaar', or Punjabi accent/words), "
+            "IMMEDIATELY switch 100% to warm, natural Theth Punjabi with feminine grammar ('main Simmu bol rahi aan', 'main Kirat nu dass dindi aan') "
+            "and STAY in Punjabi for the rest of the call. Do NOT keep replying in English to a Punjabi-speaking caller!"
+        )
     )
 
     return (
@@ -326,9 +349,9 @@ def dial_2ndline_adb(number: str, serial: str = "") -> bool:
 def detect_2ndline_ringing_adb() -> tuple[bool, bool, str]:
     """Return (is_ringing, in_telecom, caller_title) ONLY for an active NotificationRecord (id=6)."""
     notif = _run(["adb", "shell", "dumpsys", "notification", "--noredact"], timeout=2.0)
-    # Match ONLY an active NotificationRecord for 2ndLine incoming call (id=6, channel=tn_calls_notification_channel)
+    # Match ONLY an active NotificationRecord for 2ndLine incoming call
     m_rec = re.search(
-        r"NotificationRecord\([^)]*pkg=com\.enflick\.android\.tn2ndLine[^)]*id=6\b[^)]*channel=tn_calls_notification_channel",
+        r"NotificationRecord\([^)]*pkg=com\.enflick\.android\.tn2ndLine[^)]*channel=tn_call(?:s|_incoming)_notification_channel",
         notif,
     )
     if m_rec:
@@ -345,17 +368,45 @@ def detect_2ndline_ringing_adb() -> tuple[bool, bool, str]:
     return False, False, ""
 
 
-def auto_answer_2ndline_adb(in_telecom: bool) -> bool:
-    """Answer incoming 2ndLine call immediately by swiping right on swipeAnswer (147,2062)->(750,2062)."""
+def _tap_answer_button_uiautomator() -> bool:
+    """Fallback: locate an Answer/Accept button via uiautomator XML and tap its center."""
     try:
-        subprocess.run(["adb", "shell", "input", "keyevent", "KEYCODE_WAKEUP"], check=False, timeout=2)
-        if in_telecom:
-            subprocess.run(["adb", "shell", "input", "keyevent", "5"], check=False, timeout=2)
-            print("[SIMMU-CALL] Sent KEYCODE_CALL (5) via Telecom.", flush=True)
+        subprocess.run(["adb", "shell", "uiautomator", "dump", "/sdcard/simmu_call_ui.xml"], check=False, timeout=3)
+        xml_txt = _run(["adb", "shell", "cat", "/sdcard/simmu_call_ui.xml"], timeout=2.0)
+        m = re.search(
+            r'(?:text|content-desc)="(?:Answer|Accept|Pick up)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',
+            xml_txt,
+            re.IGNORECASE,
+        )
+        if m:
+            x = (int(m.group(1)) + int(m.group(3))) // 2
+            y = (int(m.group(2)) + int(m.group(4))) // 2
+            subprocess.run(["adb", "shell", "input", "tap", str(x), str(y)], check=False, timeout=2)
+            print(f"[SIMMU-CALL] Tapped Answer button via uiautomator at ({x},{y}).", flush=True)
             return True
-        time.sleep(0.2)
-        subprocess.run(["adb", "shell", "input", "swipe", "147", "2062", "750", "2062", "280"], check=False, timeout=2)
-        print("[SIMMU-CALL] Swiped right on 2ndLine swipeAnswer (147,2062) -> (750,2062).", flush=True)
+    except Exception:
+        pass
+    return False
+
+
+def auto_answer_2ndline_adb(in_telecom: bool) -> bool:
+    """Answer incoming 2ndLine call using Bluetooth/Headset Call Accept (KEYCODE_HEADSETHOOK) + fallbacks."""
+    try:
+        # 1) Act as Bluetooth headset Call Accept button (works even while locked/dozing)
+        subprocess.run(["adb", "shell", "input", "keyevent", "79"], check=False, timeout=2)  # KEYCODE_HEADSETHOOK
+        subprocess.run(["adb", "shell", "input", "keyevent", "5"], check=False, timeout=2)   # KEYCODE_CALL
+        print("[SIMMU-CALL] Sent Bluetooth/Headset Call Accept (KEYCODE_HEADSETHOOK=79 + KEYCODE_CALL=5).", flush=True)
+        time.sleep(0.7)
+        still_ringing, _, _ = detect_2ndline_ringing_adb()
+        if not still_ringing:
+            return True
+        # 2) Fallback: wake screen + tap Answer button via uiautomator or swipeAnswer
+        print("[SIMMU-CALL] Still ringing after HEADSETHOOK — waking screen & trying uiautomator/swipe.", flush=True)
+        subprocess.run(["adb", "shell", "input", "keyevent", "KEYCODE_WAKEUP"], check=False, timeout=2)
+        time.sleep(0.6)
+        if not _tap_answer_button_uiautomator():
+            subprocess.run(["adb", "shell", "input", "swipe", "147", "2062", "820", "2062", "320"], check=False, timeout=2)
+            print("[SIMMU-CALL] Swiped right on 2ndLine swipeAnswer (147,2062) -> (820,2062).", flush=True)
         return True
     except Exception as exc:
         print(f"[SIMMU-CALL] Auto-answer error (non-fatal): {exc}", flush=True)
@@ -586,6 +637,15 @@ async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "
                         }
                     }))
 
+            def _append_transcript(speaker: str, chunk: str) -> None:
+                prefix = f"{speaker}: "
+                if transcript_lines and transcript_lines[-1].startswith(prefix):
+                    prev = transcript_lines[-1]
+                    sep = "" if (not chunk or chunk[0] in ".,!?;:'\"-)") else " "
+                    transcript_lines[-1] = f"{prev}{sep}{chunk}"
+                else:
+                    transcript_lines.append(f"{prefix}{chunk}")
+
             async def pump_gemini_to_speaker():
                 async for raw in ws:
                     if stop_event.is_set():
@@ -594,10 +654,10 @@ async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "
                     sc = msg.get("serverContent") or {}
                     in_tr = (sc.get("inputTranscription") or {}).get("text", "").strip()
                     if in_tr:
-                        transcript_lines.append(f"Caller: {in_tr}")
+                        _append_transcript("Caller", in_tr)
                     out_tr = (sc.get("outputTranscription") or {}).get("text", "").strip()
                     if out_tr:
-                        transcript_lines.append(f"Simmu: {out_tr}")
+                        _append_transcript("Simmu", out_tr)
                     mt = sc.get("modelTurn") or {}
                     for part in mt.get("parts") or []:
                         inline = part.get("inlineData") or {}

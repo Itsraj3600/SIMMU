@@ -77,6 +77,31 @@ def create_entry(
     return get_entry(conn, entry_id) or {"id": entry_id}
 
 
+def normalize_transcript(raw: str) -> str:
+    """Merge consecutive word-by-word lines from the same speaker into clean turns."""
+    merged: list[str] = []
+    for line in (raw or "").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        speaker = None
+        body = s
+        for sp in ("Simmu", "Caller"):
+            if s.startswith(f"{sp}:"):
+                speaker = sp
+                body = s[len(sp) + 1:].strip()
+                break
+        if speaker and merged and merged[-1].startswith(f"{speaker}: "):
+            if body:
+                sep = "" if body[0] in ".,!?;:'\"-)" else " "
+                merged[-1] = f"{merged[-1]}{sep}{body}"
+        elif speaker:
+            merged.append(f"{speaker}: {body}")
+        else:
+            merged.append(s)
+    return "\n".join(merged)
+
+
 def _row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
     entry_id = row[0]
     rec_file = row[9] or ""
@@ -89,7 +114,7 @@ def _row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
         "started_at": row[5],
         "ended_at": row[6],
         "duration_sec": int(row[7] or 0),
-        "transcript": row[8] or "",
+        "transcript": normalize_transcript(row[8] or ""),
         "recording_file": rec_file,
         "recording_url": f"/api/simmu-mail/{entry_id}/audio" if rec_file else "",
         "is_read": bool(row[10]),

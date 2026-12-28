@@ -4176,6 +4176,9 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json(400, {"error": "invalid_attachment", "detail": mime_or_err})
                         return
                     validated_images.append({"mimeType": mime_or_err, "data": clean_b64})
+            if validated_images:
+                import tools_infra as _ti
+                _ti.set_latest_chat_image(validated_images[0]["data"], validated_images[0]["mimeType"])
             if request_id:
                 wajo_fo_mcp.update_progress(request_id, "Analyzing attached screenshot…", "Inspecting attached image with Gemini Vision")
             try:
