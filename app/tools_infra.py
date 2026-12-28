@@ -283,6 +283,106 @@ def _run_cmd(cmd: list[str], timeout: int = 10) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
+def hp_printer_status(printer_ip: str = "10.0.0.159") -> dict[str, Any]:
+    """Query HP OfficeJet Pro 9010 EWS XML for live model, ready state, and ink cartridge status."""
+    import ssl
+    import xml.etree.ElementTree as ET
+
+    ctx = ssl._create_unverified_context()
+    base = f"https://{printer_ip.strip()}"
+    model = "HP OfficeJet Pro 9010"
+    status = "unknown"
+    cartridges: dict[str, dict[str, Any]] = {}
+    try:
+        with urlopen(Request(f"{base}/DevMgmt/ProductConfigDyn.xml"), timeout=4, context=ctx) as r:
+            root = ET.fromstring(r.read().decode("utf-8", errors="replace"))
+            for el in root.iter():
+                if el.tag.endswith("MakeAndModel") and el.text:
+                    model = el.text.strip()
+                    break
+        with urlopen(Request(f"{base}/DevMgmt/ProductStatusDyn.xml"), timeout=4, context=ctx) as r:
+            root = ET.fromstring(r.read().decode("utf-8", errors="replace"))
+            for el in root.iter():
+                if el.tag.endswith("StatusCategory") and el.text:
+                    status = el.text.strip()
+                    break
+        with urlopen(Request(f"{base}/DevMgmt/ConsumableConfigDyn.xml"), timeout=4, context=ctx) as r:
+            root = ET.fromstring(r.read().decode("utf-8", errors="replace"))
+            for info in root.iter():
+                if info.tag.endswith("ConsumableInfo"):
+                    code = ""
+                    state = ""
+                    pct = None
+                    for child in info.iter():
+                        t = child.tag.split("}")[-1]
+                        txt = (child.text or "").strip()
+                        if t == "ConsumableLabelCode" and txt in ("C", "M", "Y", "K"):
+                            code = txt
+                        elif t == "ConsumableState" and txt:
+                            state = txt
+                        elif t == "ConsumablePercentageLevelRemaining" and txt.isdigit():
+                            pct = int(txt)
+                    if code:
+                        cartridges[code] = {"state": state or "ok", "percent": pct}
+        return {
+            "ok": True,
+            "verified": True,
+            "data": {
+                "printer_ip": printer_ip,
+                "model": model,
+                "status": status,
+                "cartridges": cartridges,
+            },
+        }
+    except Exception as exc:
+        return {"ok": False, "verified": False, "error": f"printer_unreachable:{exc}"}
+
+
+def hp_printer_print_text(title: str, text: str, printer_ip: str = "10.0.0.159") -> dict[str, Any]:
+    """Send a plain-text print job directly to the HP OfficeJet 9010 via IPP 1.1 (port 631)."""
+    import struct
+
+    clean_text = (text or "").strip()
+    if not clean_text:
+        return {"ok": False, "verified": False, "error": "text_required"}
+    printer_uri = f"ipp://{printer_ip.strip()}:631/ipp/print"
+
+    def _attr(tag: int, name: str, val: str) -> bytes:
+        nb, vb = name.encode("utf-8"), val.encode("utf-8")
+        return struct.pack(">BH", tag, len(nb)) + nb + struct.pack(">H", len(vb)) + vb
+
+    ipp = bytearray()
+    ipp += struct.pack(">BBHI", 1, 1, 0x0002, 1)  # IPP 1.1, Print-Job (0x0002), req-id=1
+    ipp += bytes([0x01])  # operation-attributes-tag
+    ipp += _attr(0x47, "attributes-charset", "utf-8")
+    ipp += _attr(0x48, "attributes-natural-language", "en")
+    ipp += _attr(0x45, "printer-uri", printer_uri)
+    ipp += _attr(0x42, "requesting-user-name", "simmu")
+    ipp += _attr(0x42, "job-name", (title or "SIMMU Print Job")[:80])
+    ipp += _attr(0x49, "document-format", "text/plain")
+    ipp += bytes([0x03])  # end-of-attributes-tag
+    ipp += (clean_text + "\n").encode("utf-8")
+
+    try:
+        req = Request(
+            f"http://{printer_ip.strip()}:631/ipp/print",
+            data=bytes(ipp),
+            method="POST",
+            headers={"Content-Type": "application/ipp"},
+        )
+        with urlopen(req, timeout=10) as resp:
+            raw = resp.read()
+            ipp_status = struct.unpack(">H", raw[2:4])[0] if len(raw) >= 4 else -1
+            ok = 0x0000 <= ipp_status <= 0x00FF
+            return {
+                "ok": ok,
+                "verified": ok,
+                "data": {"printer_ip": printer_ip, "title": title, "ipp_status": hex(ipp_status)},
+            }
+    except Exception as exc:
+        return {"ok": False, "verified": False, "error": f"ipp_print_failed:{exc}"}
+
+
 # ---------------------------------------------------------------------------
 # 1. Homelab & PC (kirxt-homelab + KiratsPC)
 # ---------------------------------------------------------------------------
@@ -293,6 +393,14 @@ def homelab_pc_execute(conn: sqlite3.Connection, action: str, args: dict[str, An
         return homelab_daemon_call("homelab_shell_exec", args, conn=conn)
     if action in ("rename_media", "rename_media_file"):
         return homelab_daemon_call("rename_media_file", args, conn=conn)
+    if action == "printer_status":
+        return hp_printer_status(str(args.get("printer_ip") or os.environ.get("SIMMU_PRINTER_IP", "10.0.0.159")))
+    if action == "print_text":
+        return hp_printer_print_text(
+            title=str(args.get("title") or "SIMMU Print Job"),
+            text=str(args.get("text") or ""),
+            printer_ip=str(args.get("printer_ip") or os.environ.get("SIMMU_PRINTER_IP", "10.0.0.159")),
+        )
     if action == "systemd_status":
         unit = str(args.get("unit", "")).strip()
         if not unit:
