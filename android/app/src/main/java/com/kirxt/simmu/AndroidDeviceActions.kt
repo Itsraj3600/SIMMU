@@ -466,7 +466,12 @@ object AndroidDeviceActions {
         if (natural != null) {
             val rest = natural.groupValues[1].trim()
             val words = rest.split(Regex("\\s+"))
-            if (words.size >= 2) {
+            val nonContactStarters = setOf(
+                "ni", "nahi", "na", "nu", "ne", "no", "not", "is", "are", "was", "to",
+                "the", "a", "an", "this", "that", "it", "my", "print", "file", "image",
+                "picture", "photo", "only", "message", "format", "copy", "read"
+            )
+            if (words.size >= 2 && words[0].lowercase() !in nonContactStarters) {
                 if (words.size >= 3) {
                     val twoWord = "${words[0]} ${words[1]}"
                     val res2 = resolveRecipient(context, twoWord)

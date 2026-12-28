@@ -374,16 +374,44 @@ fun SimmuMailScreen(
                                     }
                                 }
                                 if (item.transcript.isNotBlank()) {
+                                    var expandedTranscript by remember(item.id) { mutableStateOf(false) }
                                     Spacer(Modifier.height(10.dp))
                                     HorizontalDivider(thickness = SimmuColors.DividerWidth, color = SimmuColors.BorderSubtle)
-                                    Spacer(Modifier.height(10.dp))
-                                    Text(
-                                        item.transcript,
-                                        color = Color(0xFFCBD5E1),
-                                        fontFamily = Manrope,
-                                        fontSize = 13.5.sp,
-                                        lineHeight = 20.sp
-                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Surface(
+                                        onClick = { expandedTranscript = !expandedTranscript },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.Transparent
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                if (expandedTranscript) "Hide transcript" else "Show transcript",
+                                                color = SimmuColors.AccentBlue,
+                                                fontFamily = Manrope,
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 13.sp
+                                            )
+                                            Text(
+                                                if (expandedTranscript) "▲" else "▼",
+                                                color = SimmuColors.TextSecondary,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                    }
+                                    if (expandedTranscript) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            item.transcript,
+                                            color = Color(0xFFCBD5E1),
+                                            fontFamily = Manrope,
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 20.sp
+                                        )
+                                    }
                                 }
                             }
                         }

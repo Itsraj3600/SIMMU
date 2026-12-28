@@ -362,11 +362,22 @@ fun PermissionsApprovalsScreen(tokenStore: TokenStore) {
 @Composable
 fun VaultScreen(tokenStore: TokenStore) {
     val context = LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val km = remember(context) { context.getSystemService(android.app.KeyguardManager::class.java) }
     val deviceSecure = km?.isDeviceSecure == true
     var vaultUnlocked by remember { mutableStateOf(!deviceSecure) }
     var authPromptedOnce by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner, deviceSecure) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP && deviceSecure) {
+                vaultUnlocked = false
+                authPromptedOnce = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val unlockLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == android.app.Activity.RESULT_OK) {
             vaultUnlocked = true
