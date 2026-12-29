@@ -32,6 +32,9 @@ AI_OUT_SINK = "simmu_ai_out"
 GEMINI_KEY_PATH = Path("/opt/homelab/secrets/simmu/gemini_api_key")
 SIMMU_API_TOKEN_PATH = Path("/opt/homelab/secrets/simmu/simmu_api_token")
 SIMMU_API_BASE = os.environ.get("SIMMU_API_BASE", "http://100.86.4.2:8787").rstrip("/")
+COMPANION_AUDIO_HOST = os.environ.get("SIMMU_COMPANION_HOST", "100.86.4.2")
+COMPANION_AUDIO_PORT = int(os.environ.get("SIMMU_COMPANION_PORT", "18881"))
+_COMPANION_CLIENTS: set[asyncio.StreamWriter] = set()
 SIMMU_MAIL_DIR = Path("/srv/homelab-data/simmu/memory/simmu_mail")
 OUTBOUND_QUEUE_PATH = SIMMU_MAIL_DIR / "outbound_queue.json"
 BRIDGE_STATUS_PATH = SIMMU_MAIL_DIR / "bridge_status.json"
@@ -85,6 +88,76 @@ def bt_disconnect(mac: str) -> None:
         return
     _run(["bluetoothctl", "disconnect", mac], timeout=6.0)
     print(f"[SIMMU-CALL] Disconnected Bluetooth device {mac} cleanly.", flush=True)
+
+
+async def _handle_companion_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Bi-directional 16kHz 16-bit mono PCM bridge for Companion Mode (S24 Earpiece + Mic <-> PulseAudio)."""
+    expected_tok = ""
+    try:
+        expected_tok = SIMMU_API_TOKEN_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    try:
+        auth_line = await asyncio.wait_for(reader.readline(), timeout=5.0)
+        provided = auth_line.decode("utf-8", errors="ignore").strip()
+        if not expected_tok or provided != f"AUTH {expected_tok}":
+            writer.write(b"ERR unauthorized\n")
+            await writer.drain()
+            writer.close()
+            return
+        writer.write(b"OK\n")
+        await writer.drain()
+    except Exception:
+        writer.close()
+        return
+
+    _COMPANION_CLIENTS.add(writer)
+    mic_play = subprocess.Popen(
+        ["paplay", "--device", AI_OUT_SINK, "--raw", "--format=s16le", "--rate=16000", "--channels=1"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    print("[SIMMU-CALL] Companion Mode audio client connected (S24 Earpiece/Mic).", flush=True)
+    try:
+        while True:
+            chunk = await reader.read(3200)
+            if not chunk:
+                break
+            if _read_call_control().get("mode") == "companion" and mic_play.stdin and mic_play.poll() is None:
+                mic_play.stdin.write(chunk)
+                mic_play.stdin.flush()
+    except Exception:
+        pass
+    finally:
+        _COMPANION_CLIENTS.discard(writer)
+        try:
+            if mic_play.stdin:
+                mic_play.stdin.close()
+            mic_play.terminate()
+        except Exception:
+            pass
+        try:
+            writer.close()
+        except Exception:
+            pass
+        print("[SIMMU-CALL] Companion Mode audio client disconnected.", flush=True)
+
+
+def _broadcast_companion_pcm(pcm16k: bytes) -> None:
+    """Fan out caller/Simmu 16kHz PCM audio to connected Companion Mode S24 earpiece."""
+    if not _COMPANION_CLIENTS or not pcm16k:
+        return
+    if _read_call_control().get("mode") != "companion":
+        return
+    dead = []
+    for w in list(_COMPANION_CLIENTS):
+        try:
+            w.write(pcm16k)
+        except Exception:
+            dead.append(w)
+    for w in dead:
+        _COMPANION_CLIENTS.discard(w)
 SECONDLINE_PACKAGE = "com.enflick.android.tn2ndLine"
 LIVE_MODEL = os.environ.get("SIMMU_LIVE_MODEL", "models/gemini-2.5-flash-native-audio-preview-12-2025")
 LIVE_WS_URL = (
@@ -684,6 +757,7 @@ async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "
                         stop_event.set()
                         break
                     recorded_pcm.extend(data)
+                    _broadcast_companion_pcm(data)
                     if _read_call_control().get("mode") == "human_only":
                         continue
                     await ws.send(json.dumps({
@@ -727,7 +801,9 @@ async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "
                         inline = part.get("inlineData") or {}
                         if inline.get("data") and "audio" in str(inline.get("mimeType", "")):
                             pcm = base64.b64decode(inline["data"])
-                            recorded_pcm.extend(_downsample_24k_to_16k(pcm))
+                            pcm16 = _downsample_24k_to_16k(pcm)
+                            recorded_pcm.extend(pcm16)
+                            _broadcast_companion_pcm(pcm16)
                             if paplay.stdin and paplay.poll() is None:
                                 paplay.stdin.write(pcm)
                                 paplay.stdin.flush()
@@ -781,6 +857,11 @@ async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "
 async def watch_loop(bt_mac: str, auto_answer: bool) -> None:
     api_key = read_gemini_key()
     ensure_null_sinks()
+    try:
+        await asyncio.start_server(_handle_companion_client, COMPANION_AUDIO_HOST, COMPANION_AUDIO_PORT)
+        print(f"[SIMMU-CALL] Companion Mode PCM mixer listening on {COMPANION_AUDIO_HOST}:{COMPANION_AUDIO_PORT}", flush=True)
+    except Exception as exc:
+        print(f"[SIMMU-CALL] Companion Mode mixer bind skipped: {exc}", flush=True)
     print(f"[SIMMU-CALL] Ready (fast-mode + caller-aware)! Watching {bt_mac} | auto_answer={auto_answer}", flush=True)
     last_answer_ts = 0.0
     last_status_ts = 0.0

@@ -43,7 +43,7 @@ def set_call_mode(
 ) -> dict[str, Any]:
     """Update live call-bridge mode (simmu | human_only | hangup) shared with host bridge."""
     clean_mode = (mode or "simmu").strip().lower()
-    if clean_mode not in ("simmu", "human_only", "hangup"):
+    if clean_mode not in ("simmu", "human_only", "companion", "hangup"):
         return {"ok": False, "error": "invalid_mode"}
     cur = get_call_mode()
     cur.pop("ok", None)
