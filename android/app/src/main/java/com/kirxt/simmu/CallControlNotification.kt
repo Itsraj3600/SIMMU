@@ -20,6 +20,7 @@ object CallControlNotification {
     const val CHANNEL_ID = "simmu_live_call_control"
     const val NOTIF_ID = 49102
     const val ACTION_INTERRUPT = "com.kirxt.simmu.CALL_INTERRUPT"
+    const val ACTION_COMPANION = "com.kirxt.simmu.CALL_COMPANION"
     const val ACTION_RESUME = "com.kirxt.simmu.CALL_RESUME"
     const val ACTION_END = "com.kirxt.simmu.CALL_END"
 
@@ -58,11 +59,17 @@ object CallControlNotification {
             )
         }
 
-        val title = if (isHuman) "Call Control — You're Talking ($caller)" else "Simmu on Call ($caller)"
-        val body = if (isHuman) {
-            "Simmu is paused. Tap Resume Simmu to hand the call back."
-        } else {
-            "Simmu is speaking via Homelab Bluetooth. Tap Interrupt to take over."
+        val isHuman = mode == "human_only"
+        val isCompanion = mode == "companion"
+        val title = when {
+            isCompanion -> "Companion Mode — You + Simmu ($caller)"
+            isHuman -> "Call Control — You're Talking ($caller)"
+            else -> "Simmu on Call ($caller)"
+        }
+        val body = when {
+            isCompanion -> "Both you (Earpiece) and Simmu are live on the call."
+            isHuman -> "Simmu is paused. Tap Resume Simmu to hand the call back."
+            else -> "Simmu is speaking via Homelab Bluetooth. Tap Interrupt or Companion."
         }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -73,10 +80,13 @@ object CallControlNotification {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_CALL)
 
-        if (isHuman) {
+        if (isHuman || isCompanion) {
             builder.addAction(0, "Resume Simmu", actionIntent(ACTION_RESUME, 2))
         } else {
-            builder.addAction(0, "Interrupt (Talk)", actionIntent(ACTION_INTERRUPT, 1))
+            builder.addAction(0, "Interrupt", actionIntent(ACTION_INTERRUPT, 1))
+        }
+        if (!isCompanion) {
+            builder.addAction(0, "Companion", actionIntent(ACTION_COMPANION, 4))
         }
         builder.addAction(0, "End Call", actionIntent(ACTION_END, 3))
         nm.notify(NOTIF_ID, builder.build())
@@ -93,8 +103,10 @@ class CallControlActionReceiver : BroadcastReceiver() {
         val caller = intent.getStringExtra("caller") ?: "Active Call"
         val am = context.getSystemService(AudioManager::class.java)
 
+        val store = TokenStore(context.applicationContext)
         val newMode = when (action) {
             CallControlNotification.ACTION_INTERRUPT -> {
+                CompanionAudioClient.stop()
                 @Suppress("DEPRECATION")
                 runCatching {
                     am?.stopBluetoothSco()
@@ -104,7 +116,13 @@ class CallControlActionReceiver : BroadcastReceiver() {
                 CallControlNotification.show(context, caller, "human_only")
                 "human_only"
             }
+            CallControlNotification.ACTION_COMPANION -> {
+                CompanionAudioClient.start(context, store.token())
+                CallControlNotification.show(context, caller, "companion")
+                "companion"
+            }
             CallControlNotification.ACTION_RESUME -> {
+                CompanionAudioClient.stop()
                 @Suppress("DEPRECATION")
                 runCatching {
                     am?.isSpeakerphoneOn = false
@@ -115,13 +133,13 @@ class CallControlActionReceiver : BroadcastReceiver() {
                 "simmu"
             }
             CallControlNotification.ACTION_END -> {
+                CompanionAudioClient.stop()
                 CallControlNotification.dismiss(context)
                 "hangup"
             }
             else -> return
         }
 
-        val store = TokenStore(context.applicationContext)
         val baseUrl = store.serverUrl().trimEnd('/')
         val token = store.token()
         CoroutineScope(Dispatchers.IO).launch {
