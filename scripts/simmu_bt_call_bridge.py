@@ -674,7 +674,7 @@ async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "
 
             async def pump_mic_to_gemini():
                 loop = asyncio.get_running_loop()
-                chunk_bytes = 640
+                chunk_bytes = 3200  # 100ms at 16kHz 16-bit mono PCM
                 while not stop_event.is_set():
                     if parec.poll() is not None:
                         stop_event.set()
@@ -684,12 +684,14 @@ async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "
                         stop_event.set()
                         break
                     recorded_pcm.extend(data)
+                    if _read_call_control().get("mode") == "human_only":
+                        continue
                     await ws.send(json.dumps({
                         "realtimeInput": {
-                            "mediaChunks": [{
+                            "audio": {
                                 "mimeType": "audio/pcm;rate=16000",
                                 "data": base64.b64encode(data).decode("ascii"),
-                            }]
+                            }
                         }
                     }))
 
