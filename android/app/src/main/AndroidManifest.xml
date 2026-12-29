@@ -186,6 +186,9 @@
             android:enabled="true"
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+            <receiver
+            android:name=".CallControlActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>
 
