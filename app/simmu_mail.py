@@ -18,6 +18,46 @@ import oauth_manager
 MAIL_AUDIO_DIR = Path(os.environ.get("SIMMU_MAIL_DIR", "/data/simmu_mail"))
 OUTBOUND_QUEUE_PATH = MAIL_AUDIO_DIR / "outbound_queue.json"
 BRIDGE_STATUS_PATH = MAIL_AUDIO_DIR / "bridge_status.json"
+CALL_CONTROL_PATH = MAIL_AUDIO_DIR / "call_control.json"
+
+
+def get_call_mode() -> dict[str, Any]:
+    """Read live call-bridge active state and control mode (simmu | human_only | hangup)."""
+    if not CALL_CONTROL_PATH.exists():
+        return {"ok": True, "active": False, "mode": "simmu", "device": "", "caller": ""}
+    try:
+        data = json.loads(CALL_CONTROL_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {"ok": True, **data}
+    except Exception:
+        pass
+    return {"ok": True, "active": False, "mode": "simmu", "device": "", "caller": ""}
+
+
+def set_call_mode(
+    mode: str,
+    *,
+    active: bool | None = None,
+    device: str | None = None,
+    caller: str | None = None,
+) -> dict[str, Any]:
+    """Update live call-bridge mode (simmu | human_only | hangup) shared with host bridge."""
+    clean_mode = (mode or "simmu").strip().lower()
+    if clean_mode not in ("simmu", "human_only", "hangup"):
+        return {"ok": False, "error": "invalid_mode"}
+    cur = get_call_mode()
+    cur.pop("ok", None)
+    cur["mode"] = clean_mode
+    if active is not None:
+        cur["active"] = bool(active)
+    if device is not None:
+        cur["device"] = device
+    if caller is not None:
+        cur["caller"] = caller
+    cur["updated_at"] = time.time()
+    MAIL_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    CALL_CONTROL_PATH.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"ok": True, **cur}
 
 
 def initialize(conn: sqlite3.Connection) -> None:
@@ -252,11 +292,12 @@ def get_bridge_status(stale_after_sec: float = 45.0) -> dict[str, Any]:
     }
 
 
-def queue_outbound_call(conn: sqlite3.Connection, target: str, goal: str) -> dict[str, Any]:
-    """Queue an outbound 2ndLine call for simmu-call-bridge.service to dial."""
+def queue_outbound_call(conn: sqlite3.Connection, target: str, goal: str, via: str = "oneplus") -> dict[str, Any]:
+    """Queue an outbound call via OnePlus 2ndLine ('oneplus') or Galaxy S24 personal SIM ('s24')."""
     number, contact_name = resolve_phone_number(conn, target)
     if not number:
         return {"ok": False, "error": f"Could not find a phone number for '{target}' in Google Contacts."}
+    via_clean = "s24" if str(via or "").strip().lower() in ("s24", "personal", "sim", "phone", "galaxy") else "oneplus"
     MAIL_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     jobs: list[dict[str, Any]] = []
     if OUTBOUND_QUEUE_PATH.exists():
@@ -271,9 +312,10 @@ def queue_outbound_call(conn: sqlite3.Connection, target: str, goal: str) -> dic
         "number": number,
         "contact_name": contact_name,
         "goal": (goal or "Check in on Kirat's behalf").strip(),
+        "via": via_clean,
         "created_at": time.time(),
     }
     jobs.append(job)
     OUTBOUND_QUEUE_PATH.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
     status = get_bridge_status()
-    return {"ok": True, "queued": True, "job": job, "bridge_status": status}
+    return {"ok": True, "queued": True, "via": via_clean, "job": job, "bridge_status": status}

@@ -1866,6 +1866,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.send_json(200, simmu_mail.get_bridge_status())
             return
+        if path == "/api/call-bridge/active":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            self.send_json(200, simmu_mail.get_call_mode())
+            return
         if path == "/api/simmu-mail":
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
@@ -2952,6 +2959,16 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     conn.close()
             self.send_json(200, {"ok": True, "step": step_rec})
+            return
+        if path == "/api/call-bridge/mode":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            body = self.read_json()
+            mode_req = str(body.get("mode") or "simmu").strip().lower()
+            res = simmu_mail.set_call_mode(mode_req)
+            self.send_json(200 if res.get("ok") else 400, res)
             return
         if path == "/api/live/task":
             authorization = self.headers.get("Authorization", "")

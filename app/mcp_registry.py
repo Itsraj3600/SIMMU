@@ -939,7 +939,15 @@ TOOL_PARAM_SCHEMAS: dict[str, dict[str, Any]] = {
     "tv_launch_app": {"type": "object", "properties": {"package": {"type": "string"}}, "required": ["package"]},
     "tv_reboot": {"type": "object", "properties": {}, "required": []},
     "android_device_status": {"type": "object", "properties": {}, "required": []},
-    "simmu_make_call": {"type": "object", "properties": {"target": {"type": "string", "description": "Contact name (from Google Contacts, e.g. 'Kamal Mama') or phone number"}, "goal": {"type": "string", "description": "What Simmu should say or ask on the call"}}, "required": ["target", "goal"]},
+    "simmu_make_call": {
+        "type": "object",
+        "properties": {
+            "target": {"type": "string", "description": "Contact name (from Google Contacts, e.g. 'Kamal Mama') or phone number"},
+            "goal": {"type": "string", "description": "What Simmu should say or ask on the call"},
+            "via": {"type": "string", "description": "Optional: 'oneplus' (default, 2ndLine) or 's24' (Kirat's personal Galaxy S24 SIM over on-demand Bluetooth)"},
+        },
+        "required": ["target", "goal"],
+    },
     "simmu_call_bridge_status": {"type": "object", "properties": {}},
 }
 
@@ -1104,7 +1112,12 @@ def dispatch_tool(conn: sqlite3.Connection, tool_name: str, args: dict[str, Any]
     if tool_name == "android_device_status":
         return {"ok": True, "device": "kirats-s24", "transport": "sdcp_shizuku"}
     if tool_name == "simmu_make_call":
-        return simmu_mail.queue_outbound_call(conn, str(args.get("target", "")), str(args.get("goal", "")))
+        return simmu_mail.queue_outbound_call(
+            conn,
+            str(args.get("target", "")),
+            str(args.get("goal", "")),
+            via=str(args.get("via") or "oneplus"),
+        )
     if tool_name == "simmu_call_bridge_status":
         return simmu_mail.get_bridge_status()
     if tool_name == "self_plan_feature":

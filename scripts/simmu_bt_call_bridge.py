@@ -35,6 +35,56 @@ SIMMU_API_BASE = os.environ.get("SIMMU_API_BASE", "http://100.86.4.2:8787").rstr
 SIMMU_MAIL_DIR = Path("/srv/homelab-data/simmu/memory/simmu_mail")
 OUTBOUND_QUEUE_PATH = SIMMU_MAIL_DIR / "outbound_queue.json"
 BRIDGE_STATUS_PATH = SIMMU_MAIL_DIR / "bridge_status.json"
+CALL_CONTROL_PATH = SIMMU_MAIL_DIR / "call_control.json"
+
+
+def _read_call_control() -> dict:
+    try:
+        if CALL_CONTROL_PATH.exists():
+            data = json.loads(CALL_CONTROL_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {"active": False, "mode": "simmu", "device": "", "caller": ""}
+
+
+def _write_call_control(active: bool, mode: str = "simmu", device: str = "", caller: str = "") -> None:
+    try:
+        CALL_CONTROL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CALL_CONTROL_PATH.write_text(
+            json.dumps({"active": active, "mode": mode, "device": device, "caller": caller, "updated_at": time.time()}, indent=2),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def find_s24_bt_mac() -> str:
+    """Return Galaxy S24 Bluetooth MAC from SIMMU_S24_BT_MAC env or paired bluetoothctl devices."""
+    env_mac = os.environ.get("SIMMU_S24_BT_MAC", "").strip()
+    if env_mac:
+        return env_mac
+    out = _run(["bluetoothctl", "devices"], timeout=3.0)
+    for line in out.splitlines():
+        m = re.match(r"Device\s+([0-9A-Fa-f:]{17})\s+(.+)", line.strip())
+        if m and any(k in m.group(2).lower() for k in ("s24", "galaxy", "kirat")):
+            return m.group(1)
+    return ""
+
+
+def bt_connect(mac: str) -> bool:
+    if not mac:
+        return False
+    out = _run(["bluetoothctl", "connect", mac], timeout=12.0)
+    return "Connection successful" in out or "Connected: yes" in _run(["bluetoothctl", "info", mac], timeout=3.0)
+
+
+def bt_disconnect(mac: str) -> None:
+    if not mac:
+        return
+    _run(["bluetoothctl", "disconnect", mac], timeout=6.0)
+    print(f"[SIMMU-CALL] Disconnected Bluetooth device {mac} cleanly.", flush=True)
 SECONDLINE_PACKAGE = "com.enflick.android.tn2ndLine"
 LIVE_MODEL = os.environ.get("SIMMU_LIVE_MODEL", "models/gemini-2.5-flash-native-audio-preview-12-2025")
 LIVE_WS_URL = (
@@ -347,24 +397,30 @@ def dial_2ndline_adb(number: str, serial: str = "") -> bool:
 
 
 def detect_2ndline_ringing_adb() -> tuple[bool, bool, str]:
-    """Return (is_ringing, in_telecom, caller_title) ONLY for an active NotificationRecord (id=6)."""
-    notif = _run(["adb", "shell", "dumpsys", "notification", "--noredact"], timeout=2.0)
-    # Match ONLY an active NotificationRecord for 2ndLine incoming call
+    """Return (is_ringing, in_telecom, caller_title) for an active 2ndLine incoming call."""
+    notif = _run(["adb", "shell", "dumpsys", "notification", "--noredact"], timeout=2.5)
     m_rec = re.search(
-        r"NotificationRecord\([^)]*pkg=com\.enflick\.android\.tn2ndLine[^)]*channel=tn_call(?:s|_incoming)_notification_channel",
+        r"NotificationRecord\([^)]*pkg=com\.enflick\.android\.tn2ndLine[^)]*channel=tn_call[^\s,\)]*",
         notif,
     )
     if m_rec:
-        block = notif[m_rec.start():m_rec.start() + 1800]
-        if "Incoming call" in block:
+        block = notif[m_rec.start():m_rec.start() + 2200]
+        if any(k in block for k in ("Incoming call", "Answer", "Decline", "Accept", "ringing")):
             caller = ""
-            m_title = re.search(r"android\.title=String\s*\(([^)]+)\)", block)
-            if m_title:
-                caller = m_title.group(1).strip()
+            for pat in (
+                r"android\.title=String\s*\(([^)]+)\)",
+                r"android\.text=String\s*\(([^)]+)\)",
+                r"tickerText=([^\n]+)",
+            ):
+                m_t = re.search(pat, block)
+                if m_t and m_t.group(1).strip() and "incoming call" not in m_t.group(1).lower():
+                    caller = m_t.group(1).strip()
+                    break
             return True, False, caller
     telecom = _run(["adb", "shell", "dumpsys", "telecom"], timeout=1.5)
     if "state=RINGING" in telecom:
-        return True, True, ""
+        m_num = re.search(r"handle=tel:([^\s,\)]+)", telecom)
+        return True, True, (m_num.group(1).strip() if m_num else "")
     return False, False, ""
 
 
@@ -650,6 +706,10 @@ async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "
                 async for raw in ws:
                     if stop_event.is_set():
                         break
+                    ctrl = _read_call_control()
+                    if ctrl.get("mode") == "hangup":
+                        stop_event.set()
+                        break
                     msg = json.loads(raw)
                     sc = msg.get("serverContent") or {}
                     in_tr = (sc.get("inputTranscription") or {}).get("text", "").strip()
@@ -658,6 +718,8 @@ async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "
                     out_tr = (sc.get("outputTranscription") or {}).get("text", "").strip()
                     if out_tr:
                         _append_transcript("Simmu", out_tr)
+                    if ctrl.get("mode") == "human_only":
+                        continue
                     mt = sc.get("modelTurn") or {}
                     for part in mt.get("parts") or []:
                         inline = part.get("inlineData") or {}
@@ -726,13 +788,41 @@ async def watch_loop(bt_mac: str, auto_answer: bool) -> None:
         if (time.time() - last_status_ts) >= 15.0:
             bridge_info = write_bridge_status(bt_mac)
             last_status_ts = time.time()
-        # 1) Check for queued outbound 2ndLine calls from simmu-api
+        # 1) Check for queued outbound calls (OnePlus 2ndLine or Galaxy S24 personal SIM)
         out_job = pop_outbound_job()
         if out_job and out_job.get("number"):
             num = str(out_job["number"])
             cname = str(out_job.get("contact_name") or num)
             goal = str(out_job.get("goal") or "Check in on Kirat's behalf")
-            print(f"[SIMMU-CALL] Outbound call job -> {cname} ({num}) | goal={goal!r}", flush=True)
+            via = str(out_job.get("via") or "oneplus").lower()
+            print(f"[SIMMU-CALL] Outbound call job ({via}) -> {cname} ({num}) | goal={goal!r}", flush=True)
+            if via == "s24":
+                s24_mac = find_s24_bt_mac()
+                if not s24_mac:
+                    print("[SIMMU-CALL] Galaxy S24 is not paired with kirxt-homelab Bluetooth yet.", flush=True)
+                    continue
+                s24_pa = s24_mac.replace(":", "_")
+                _write_call_control(active=True, mode="simmu", device="s24", caller=cname)
+                try:
+                    if not bt_connect(s24_mac):
+                        print(f"[SIMMU-CALL] Failed to connect S24 Bluetooth ({s24_mac}).", flush=True)
+                        continue
+                    print(f"[SIMMU-CALL] Connected S24 Bluetooth ({s24_mac}) — waiting for call HFP stream...", flush=True)
+                    t_wait = time.time()
+                    while time.time() - t_wait < 25.0:
+                        si, so = find_and_route_bt_streams(s24_pa)
+                        if si or so:
+                            break
+                        if _read_call_control().get("mode") == "hangup":
+                            break
+                        await asyncio.sleep(0.5)
+                    if _read_call_control().get("mode") != "hangup":
+                        await run_live_call_session(api_key, s24_pa, caller_label=cname, caller_number=num, outbound_goal=goal)
+                finally:
+                    bt_disconnect(s24_mac)
+                    _write_call_control(active=False, mode="simmu", device="", caller="")
+                await asyncio.sleep(2.0)
+                continue
             if dial_2ndline_adb(num, serial=str(bridge_info.get("device_serial") or "")):
                 # Wait up to 20s for Bluetooth HFP SCO stream to open while ringing
                 t_wait = time.time()
@@ -750,21 +840,23 @@ async def watch_loop(bt_mac: str, auto_answer: bool) -> None:
             ringing, in_telecom, raw_caller = detect_2ndline_ringing_adb()
             if ringing:
                 caller_name = lookup_contact_name(raw_caller) if raw_caller else ""
-                print(f"[SIMMU-CALL] Incoming call from {caller_name or raw_caller or 'Unknown'} -> answering & starting Live immediately!", flush=True)
+                print(f"[SIMMU-CALL] Incoming call from {caller_name or raw_caller or 'Unknown'} -> attempting auto-answer...", flush=True)
                 auto_answer_2ndline_adb(in_telecom)
                 last_answer_ts = time.time()
-                # Route HFP streams as soon as they appear and launch Gemini Live immediately (no 5-8s wait!)
+                # Verify the call was ACTUALLY answered (ringing stopped) before starting Gemini Live!
+                await asyncio.sleep(0.8)
+                still_ringing, _, _ = detect_2ndline_ringing_adb()
+                if still_ringing:
+                    print("[SIMMU-CALL] Call still ringing (not answered) — skipping Gemini Live / simmu-mail.", flush=True)
+                    await asyncio.sleep(2.0)
+                    continue
                 find_and_route_bt_streams(bt_mac)
                 await run_live_call_session(api_key, bt_mac, caller_label=caller_name or raw_caller, caller_number=raw_caller)
                 await asyncio.sleep(1.5)
                 continue
 
-        si, so = find_and_route_bt_streams(bt_mac)
-        if si or so:
-            await run_live_call_session(api_key, bt_mac, caller_label="")
-            await asyncio.sleep(1.5)
-        else:
-            await asyncio.sleep(0.3)
+        # Never start Gemini Live on raw unanswered Bluetooth ringtone streams
+        await asyncio.sleep(0.4)
 
 
 def main() -> None:
