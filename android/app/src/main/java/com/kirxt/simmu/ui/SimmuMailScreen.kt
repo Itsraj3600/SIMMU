@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Voicemail
 import androidx.compose.material3.CircularProgressIndicator
@@ -361,6 +362,62 @@ fun SimmuMailScreen(
                                                     )
                                                 }
                                             }
+                                        }
+                                        IconButton(onClick = {
+                                            scope.launch {
+                                                val shareText = buildString {
+                                                    append("SIMMU Voicemail — ")
+                                                    append(item.callerName.ifBlank { item.callerNumber.ifBlank { "Unknown Caller" } })
+                                                    if (item.callerNumber.isNotBlank()) append(" (${item.callerNumber})")
+                                                    if (item.startedAt > 0) append("\nTime: ${dateFmt.format(Date(item.startedAt))}")
+                                                    append("\nDuration: ${formatDuration(item.durationSec)}")
+                                                    if (item.transcript.isNotBlank()) {
+                                                        append("\n\nTranscript:\n")
+                                                        append(item.transcript)
+                                                    }
+                                                }
+                                                val audioFile = if (item.recordingUrl.isNotBlank()) {
+                                                    withContext(Dispatchers.IO) {
+                                                        try {
+                                                            val f = File(context.cacheDir, "simmu_mail_${item.id}.wav")
+                                                            if (!f.exists() || f.length() == 0L) {
+                                                                val u = URL("${baseUrl.trimEnd('/')}${item.recordingUrl}")
+                                                                val c = (u.openConnection() as HttpURLConnection).apply {
+                                                                    if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+                                                                    connectTimeout = 8000
+                                                                    readTimeout = 15000
+                                                                }
+                                                                if (c.responseCode in 200..299) {
+                                                                    c.inputStream.use { inp -> f.outputStream().use { inp.copyTo(it) } }
+                                                                }
+                                                            }
+                                                            if (f.exists() && f.length() > 0L) f else null
+                                                        } catch (_: Exception) { null }
+                                                    }
+                                                } else null
+
+                                                runCatching {
+                                                    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                                        putExtra(android.content.Intent.EXTRA_SUBJECT, "SIMMU Voicemail")
+                                                        putExtra(android.content.Intent.EXTRA_TEXT, shareText)
+                                                        if (audioFile != null) {
+                                                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                                context,
+                                                                "${context.packageName}.fileprovider",
+                                                                audioFile
+                                                            )
+                                                            type = "audio/wav"
+                                                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                        } else {
+                                                            type = "text/plain"
+                                                        }
+                                                    }
+                                                    context.startActivity(android.content.Intent.createChooser(intent, "Share or Save Voicemail"))
+                                                }
+                                            }
+                                        }) {
+                                            Icon(Icons.Rounded.Share, contentDescription = "Share or Download", tint = SimmuColors.AccentBlue.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
                                         }
                                         IconButton(onClick = {
                                             if (isPlaying) stopPlayback()
