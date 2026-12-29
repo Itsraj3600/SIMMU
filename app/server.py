@@ -325,6 +325,8 @@ def validate_chat_attachment(data_base64: str, declared_mime: str = "") -> tuple
         return True, "image/webp", cleaned
     if raw.startswith(b"%PDF-"):
         return True, "application/pdf", cleaned
+    if b"BEGIN:VCARD" in raw[:256].upper():
+        return True, "text/vcard", cleaned
     return False, "unsupported_file_magic", ""
 
 

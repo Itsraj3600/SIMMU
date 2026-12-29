@@ -19,6 +19,77 @@ MAIL_AUDIO_DIR = Path(os.environ.get("SIMMU_MAIL_DIR", "/data/simmu_mail"))
 OUTBOUND_QUEUE_PATH = MAIL_AUDIO_DIR / "outbound_queue.json"
 BRIDGE_STATUS_PATH = MAIL_AUDIO_DIR / "bridge_status.json"
 CALL_CONTROL_PATH = MAIL_AUDIO_DIR / "call_control.json"
+CONTACTS_CACHE_PATH = MAIL_AUDIO_DIR / "contacts_cache.json"
+
+
+def _normalize_phone(raw: str) -> str:
+    s = (raw or "").strip()
+    dig = re.sub(r"\D", "", s)
+    if len(dig) < 7:
+        return ""
+    if s.startswith("+"):
+        return f"+{dig}"
+    return f"+1{dig}" if len(dig) == 10 else f"+{dig}"
+
+
+def import_vcf_contacts(vcf_text: str) -> int:
+    """Parse a VCF (vCard) file and merge contacts into contacts_cache.json."""
+    existing: list[dict[str, str]] = []
+    if CONTACTS_CACHE_PATH.exists():
+        try:
+            existing = json.loads(CONTACTS_CACHE_PATH.read_text(encoding="utf-8"))
+            if not isinstance(existing, list):
+                existing = []
+        except Exception:
+            existing = []
+    seen = {(str(c.get("name", "")).lower(), re.sub(r"\D", "", str(c.get("number", "")))[-10:]) for c in existing if isinstance(c, dict)}
+    added = 0
+    for block in re.split(r"BEGIN:VCARD", vcf_text or "", flags=re.IGNORECASE):
+        if "END:VCARD" not in block.upper():
+            continue
+        m_fn = re.search(r"(?im)^FN[^:]*:(.+)$", block)
+        name = m_fn.group(1).strip() if m_fn else ""
+        for m_tel in re.finditer(r"(?im)^TEL[^:]*:(.+)$", block):
+            num = m_tel.group(1).strip()
+            dig = re.sub(r"\D", "", num)[-10:]
+            if name and len(dig) >= 7 and (name.lower(), dig) not in seen:
+                seen.add((name.lower(), dig))
+                existing.append({"name": name, "number": num})
+                added += 1
+    MAIL_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    CONTACTS_CACHE_PATH.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+    return added
+
+
+def _lookup_local_contact(query: str) -> tuple[str, str]:
+    """Search contacts_cache.json by substring or token match."""
+    q = (query or "").strip().lower()
+    if not q or not CONTACTS_CACHE_PATH.exists():
+        return "", ""
+    tokens = [t for t in re.split(r"\s+", q) if t]
+    try:
+        contacts = json.loads(CONTACTS_CACHE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return "", ""
+    if not isinstance(contacts, list):
+        return "", ""
+    # 1) Exact substring match
+    for c in contacts:
+        name = str(c.get("name") or "")
+        if q in name.lower():
+            num = _normalize_phone(str(c.get("number") or ""))
+            if num:
+                return num, name
+    # 2) All-tokens match
+    if tokens:
+        for c in contacts:
+            name = str(c.get("name") or "")
+            low = name.lower()
+            if all(t in low for t in tokens):
+                num = _normalize_phone(str(c.get("number") or ""))
+                if num:
+                    return num, name
+    return "", ""
 
 
 def get_call_mode() -> dict[str, Any]:
@@ -244,6 +315,9 @@ def resolve_phone_number(conn: sqlite3.Connection, target: str) -> tuple[str, st
                 return num, disp
     except Exception:
         pass
+    local_num, local_name = _lookup_local_contact(raw)
+    if local_num:
+        return local_num, local_name
     return "", raw
 
 
@@ -292,12 +366,13 @@ def get_bridge_status(stale_after_sec: float = 45.0) -> dict[str, Any]:
     }
 
 
-def queue_outbound_call(conn: sqlite3.Connection, target: str, goal: str, via: str = "oneplus") -> dict[str, Any]:
+def queue_outbound_call(conn: sqlite3.Connection, target: str, goal: str, via: str = "oneplus", mode: str = "simmu") -> dict[str, Any]:
     """Queue an outbound call via OnePlus 2ndLine ('oneplus') or Galaxy S24 personal SIM ('s24')."""
     number, contact_name = resolve_phone_number(conn, target)
     if not number:
-        return {"ok": False, "error": f"Could not find a phone number for '{target}' in Google Contacts."}
+        return {"ok": False, "error": f"Could not find a phone number for '{target}' in Google Contacts or local contacts cache."}
     via_clean = "s24" if str(via or "").strip().lower() in ("s24", "personal", "sim", "phone", "galaxy") else "oneplus"
+    mode_clean = "companion" if "companion" in str(mode or "").lower() or "companion" in str(goal or "").lower() else "simmu"
     MAIL_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     jobs: list[dict[str, Any]] = []
     if OUTBOUND_QUEUE_PATH.exists():
@@ -313,9 +388,12 @@ def queue_outbound_call(conn: sqlite3.Connection, target: str, goal: str, via: s
         "contact_name": contact_name,
         "goal": (goal or "Check in on Kirat's behalf").strip(),
         "via": via_clean,
+        "mode": mode_clean,
         "created_at": time.time(),
     }
     jobs.append(job)
     OUTBOUND_QUEUE_PATH.write_text(json.dumps(jobs, ensure_ascii=False, indent=2), encoding="utf-8")
+    if via_clean == "s24":
+        set_call_mode(mode_clean, active=True, device="s24", caller=contact_name)
     status = get_bridge_status()
-    return {"ok": True, "queued": True, "via": via_clean, "job": job, "bridge_status": status}
+    return {"ok": True, "queued": True, "via": via_clean, "mode": mode_clean, "job": job, "bridge_status": status}
