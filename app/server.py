@@ -1861,12 +1861,15 @@ class Handler(BaseHTTPRequestHandler):
                 "charter": charter_text,
             })
             return
-        if path == "/api/simmu-mail/bridge-status":
+        if path in ("/api/simmu-mail/bridge-status", "/api/simmu-mail/active-call"):
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
                 self.send_json(401, {"error": "unauthorized"})
                 return
-            self.send_json(200, simmu_mail.get_bridge_status())
+            st = dict(simmu_mail.get_bridge_status() or {})
+            st.setdefault("companion_host", "100.86.4.2")
+            st.setdefault("companion_port", 18881)
+            self.send_json(200, st)
             return
         if path == "/api/call-bridge/active":
             authorization = self.headers.get("Authorization", "")
@@ -1874,6 +1877,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(401, {"error": "unauthorized"})
                 return
             self.send_json(200, simmu_mail.get_call_mode())
+            return
+        if path == "/api/simmu-mail/call-control":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            body = self.read_json()
+            mode = str(body.get("mode") or "companion").strip().lower()
+            if mode not in ("simmu", "companion", "handoff"):
+                mode = "companion"
+            mute_simmu = bool(body.get("mute_simmu", False))
+            ctrl = {"mode": mode, "mute_simmu": mute_simmu, "updated_at": time.time()}
+            ctrl_path = Path(DB_PATH).parent / "simmu_mail" / "call_control.json"
+            ctrl_path.parent.mkdir(parents=True, exist_ok=True)
+            ctrl_path.write_text(json.dumps(ctrl), encoding="utf-8")
+            self.send_json(200, {"ok": True, **ctrl})
             return
         if path == "/api/simmu-mail":
             authorization = self.headers.get("Authorization", "")
@@ -3052,6 +3071,31 @@ class Handler(BaseHTTPRequestHandler):
                     conn.close()
             self.send_json(200, {"ok": True, "updated": updated})
             return
+        if path == "/api/simmu-mail/call-event":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            body = self.read_json()
+            title = str(body.get("title") or "SIMMU Call Update").strip()
+            msg_body = str(body.get("body") or "").strip()
+            if not msg_body:
+                self.send_json(400, {"ok": False, "error": "body_required"})
+                return
+            with DB_LOCK:
+                conn = db_connect()
+                try:
+                    notif = proactive_engine.create_task_notification(
+                        conn,
+                        title=title,
+                        body=msg_body,
+                        conversation_id=str(body.get("conversation_id") or ""),
+                        category="assistant_reply",
+                    )
+                finally:
+                    conn.close()
+            self.send_json(201, {"ok": True, "notification": notif})
+            return
         if path == "/api/simmu-mail/outbound":
             authorization = self.headers.get("Authorization", "")
             if not (auth_ok(authorization) or is_admin(authorization)):
@@ -3070,6 +3114,22 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     conn.close()
             self.send_json(201 if result.get("ok") else 400, result)
+            return
+        if path == "/api/simmu-mail/call-control":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            body = self.read_json()
+            mode = str(body.get("mode") or "companion").strip().lower()
+            if mode not in ("simmu", "companion", "handoff"):
+                mode = "companion"
+            mute_simmu = bool(body.get("mute_simmu", False))
+            ctrl = {"mode": mode, "mute_simmu": mute_simmu, "updated_at": time.time()}
+            ctrl_path = Path(DB_PATH).parent / "simmu_mail" / "call_control.json"
+            ctrl_path.parent.mkdir(parents=True, exist_ok=True)
+            ctrl_path.write_text(json.dumps(ctrl), encoding="utf-8")
+            self.send_json(200, {"ok": True, **ctrl})
             return
         if path == "/api/simmu-mail":
             authorization = self.headers.get("Authorization", "")
@@ -4185,6 +4245,7 @@ class Handler(BaseHTTPRequestHandler):
         image_vision_summary = ""
         if raw_images:
             validated_images = []
+            vcf_import_notes = []
             for img in raw_images[:3]:
                 if isinstance(img, dict) and img.get("data_base64"):
                     ok_img, mime_or_err, clean_b64 = validate_chat_attachment(
@@ -4194,35 +4255,48 @@ class Handler(BaseHTTPRequestHandler):
                     if not ok_img:
                         self.send_json(400, {"error": "invalid_attachment", "detail": mime_or_err})
                         return
-                    validated_images.append({"mimeType": mime_or_err, "data": clean_b64})
+                    if mime_or_err == "text/vcard":
+                        try:
+                            vcf_text = base64.b64decode(clean_b64).decode("utf-8", errors="replace")
+                            added_cnt, total_cnt = simmu_mail.import_vcf_contacts(vcf_text)
+                            vcf_import_notes.append(
+                                f"Imported {added_cnt} new contact(s) from uploaded VCF file into Simmu's local contacts cache (total cached contacts: {total_cnt})."
+                            )
+                        except Exception as exc:
+                            vcf_import_notes.append(f"Failed to import uploaded VCF file: {exc}")
+                    else:
+                        validated_images.append({"mimeType": mime_or_err, "data": clean_b64})
+            if vcf_import_notes:
+                tools_used = list(tools_used) + ["vcf_contacts_import"]
+                live_context = (live_context + "\n\n" if live_context else "") + "VCF CONTACTS IMPORT:\n" + "\n".join(vcf_import_notes)
             if validated_images:
                 import tools_infra as _ti
                 _ti.set_latest_chat_image(validated_images[0]["data"], validated_images[0]["mimeType"])
-            if request_id:
-                wajo_fo_mcp.update_progress(request_id, "Analyzing attached screenshot…", "Inspecting attached image with Gemini Vision")
-            try:
-                gkey = read_secret("gemini_api_key")
-                if gkey and validated_images:
-                    v_parts = [{"text": f"Describe everything visible in this image/screenshot accurately (especially any UI elements, error messages, or text) to help answer Kirat's message: {message.strip()}"}]
-                    for v_img in validated_images:
-                        v_parts.append({"inlineData": v_img})
-                    v_req = Request(
-                        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gkey}",
-                        data=json.dumps({"contents": [{"parts": v_parts}]}).encode("utf-8"),
-                        method="POST",
-                        headers={"Content-Type": "application/json"},
-                    )
-                    with urlopen(v_req, timeout=25) as v_resp:
-                        v_json = json.loads(v_resp.read().decode("utf-8", errors="replace"))
-                    cands = v_json.get("candidates") or []
-                    if cands:
-                        parts_out = ((cands[0].get("content") or {}).get("parts") or [])
-                        image_vision_summary = "\n".join(p.get("text", "") for p in parts_out if isinstance(p, dict)).strip()
-            except Exception as exc:
-                image_vision_summary = f"(Image attached, vision note: {exc})"
-            if image_vision_summary:
-                tools_used = list(tools_used) + ["gemini_vision"]
-                live_context = (live_context + "\n\n" if live_context else "") + f"ATTACHED SCREENSHOT ANALYSIS:\n{image_vision_summary[:4000]}"
+                if request_id:
+                    wajo_fo_mcp.update_progress(request_id, "Analyzing attached screenshot…", "Inspecting attached image with Gemini Vision")
+                try:
+                    gkey = read_secret("gemini_api_key")
+                    if gkey:
+                        v_parts = [{"text": f"Describe everything visible in this image/screenshot accurately (especially any UI elements, error messages, or text) to help answer Kirat's message: {message.strip()}"}]
+                        for v_img in validated_images:
+                            v_parts.append({"inlineData": v_img})
+                        v_req = Request(
+                            f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gkey}",
+                            data=json.dumps({"contents": [{"parts": v_parts}]}).encode("utf-8"),
+                            method="POST",
+                            headers={"Content-Type": "application/json"},
+                        )
+                        with urlopen(v_req, timeout=25) as v_resp:
+                            v_json = json.loads(v_resp.read().decode("utf-8", errors="replace"))
+                        cands = v_json.get("candidates") or []
+                        if cands:
+                            parts_out = ((cands[0].get("content") or {}).get("parts") or [])
+                            image_vision_summary = "\n".join(p.get("text", "") for p in parts_out if isinstance(p, dict)).strip()
+                except Exception as exc:
+                    image_vision_summary = f"(Image attached, vision note: {exc})"
+                if image_vision_summary:
+                    tools_used = list(tools_used) + ["gemini_vision"]
+                    live_context = (live_context + "\n\n" if live_context else "") + f"ATTACHED SCREENSHOT ANALYSIS:\n{image_vision_summary[:4000]}"
 
         # 0) Antigravity Orchestrator is DISABLED unless Kirat literally writes "use antigravity"
         _agy_direct = "use antigravity" in message.strip().lower()

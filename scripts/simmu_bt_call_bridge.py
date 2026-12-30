@@ -92,15 +92,19 @@ def bt_disconnect(mac: str) -> None:
 
 async def _handle_companion_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     """Bi-directional 16kHz 16-bit mono PCM bridge for Companion Mode (S24 Earpiece + Mic <-> PulseAudio)."""
-    expected_tok = ""
-    try:
-        expected_tok = SIMMU_API_TOKEN_PATH.read_text(encoding="utf-8").strip()
-    except OSError:
-        pass
+    valid_tokens: set[str] = set()
+    for p in (SIMMU_API_TOKEN_PATH, Path("/opt/homelab/secrets/simmu/simmu_s24_token"), Path("/opt/homelab/secrets/simmu/simmu_vivobook_token")):
+        try:
+            t = p.read_text(encoding="utf-8").strip()
+            if t:
+                valid_tokens.add(t)
+        except OSError:
+            pass
     try:
         auth_line = await asyncio.wait_for(reader.readline(), timeout=5.0)
         provided = auth_line.decode("utf-8", errors="ignore").strip()
-        if not expected_tok or provided != f"AUTH {expected_tok}":
+        tok = provided[5:].strip() if provided.startswith("AUTH ") else ""
+        if not valid_tokens or tok not in valid_tokens:
             writer.write(b"ERR unauthorized\n")
             await writer.drain()
             writer.close()
@@ -667,6 +671,52 @@ def _post_simmu_mail(payload: dict) -> None:
         print(f"[SIMMU-CALL] Failed to save simmu-mail: {exc}", flush=True)
 
 
+def _push_call_event(title: str, body: str) -> None:
+    """Push a live call status notification to Simmu app."""
+    try:
+        token = SIMMU_API_TOKEN_PATH.read_text(encoding="utf-8").strip() if SIMMU_API_TOKEN_PATH.exists() else ""
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = Request(
+            f"{SIMMU_API_BASE}/api/simmu-mail/call-event",
+            data=json.dumps({"title": title, "body": body}).encode("utf-8"),
+            method="POST",
+            headers=headers,
+        )
+        with urlopen(req, timeout=5) as resp:
+            _ = resp.read()
+    except Exception as exc:
+        print(f"[SIMMU-CALL] Failed to push call event: {exc}", flush=True)
+
+
+def _dial_s24_sdcp(number: str) -> tuple[bool, str]:
+    """Send SDCP phone.call command to kirats-s24 so the S24 dials the number."""
+    try:
+        token = SIMMU_API_TOKEN_PATH.read_text(encoding="utf-8").strip() if SIMMU_API_TOKEN_PATH.exists() else ""
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        payload = {
+            "target_device": "kirats-s24",
+            "command": "phone.call",
+            "args": {"target": number, "speakerphone": False},
+        }
+        req = Request(
+            f"{SIMMU_API_BASE}/v1/sdcp/commands",
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers=headers,
+        )
+        with urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            print(f"[SIMMU-CALL] Queued SDCP phone.call on kirats-s24 for {number} (HTTP {resp.status}).", flush=True)
+            return True, str(data.get("command_id") or "queued")
+    except Exception as exc:
+        print(f"[SIMMU-CALL] Failed to send SDCP phone.call to kirats-s24: {exc}", flush=True)
+        return False, str(exc)
+
+
 async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "", caller_number: str = "", outbound_goal: str = "") -> None:
     """Bridge one active Bluetooth HFP call, record WAV + transcript, and save to simmu-mail."""
     url = f"{LIVE_WS_URL}?key={api_key}"
@@ -878,43 +928,79 @@ async def watch_loop(bt_mac: str, auto_answer: bool) -> None:
             cname = str(out_job.get("contact_name") or num)
             goal = str(out_job.get("goal") or "Check in on Kirat's behalf")
             via = str(out_job.get("via") or "oneplus").lower()
-            print(f"[SIMMU-CALL] Outbound call job ({via}) -> {cname} ({num}) | goal={goal!r}", flush=True)
+            job_mode = str(out_job.get("mode") or "simmu").lower()
+            print(f"[SIMMU-CALL] Outbound call job ({via}, mode={job_mode}) -> {cname} ({num}) | goal={goal!r}", flush=True)
             if via == "s24":
                 s24_mac = find_s24_bt_mac()
                 if not s24_mac:
                     print("[SIMMU-CALL] Galaxy S24 is not paired with kirxt-homelab Bluetooth yet.", flush=True)
+                    _push_call_event("S24 Call Failed", "Galaxy S24 is not paired with kirxt-homelab Bluetooth.")
+                    _write_call_control(active=False, mode="simmu", device="", caller="")
                     continue
                 s24_pa = s24_mac.replace(":", "_")
-                _write_call_control(active=True, mode="simmu", device="s24", caller=cname)
+                _write_call_control(active=True, mode=job_mode, device="s24", caller=cname)
+                call_ran = False
                 try:
                     if not bt_connect(s24_mac):
                         print(f"[SIMMU-CALL] Failed to connect S24 Bluetooth ({s24_mac}).", flush=True)
+                        _push_call_event("S24 Bluetooth Failed", f"Could not connect Bluetooth to Galaxy S24 ({s24_mac}).")
                         continue
-                    print(f"[SIMMU-CALL] Connected S24 Bluetooth ({s24_mac}) — waiting for call HFP stream...", flush=True)
+                    dial_ok, dial_info = _dial_s24_sdcp(num)
+                    if dial_ok:
+                        _push_call_event(
+                            "S24 Call Dialing",
+                            f"Bluetooth connected to S24. Sent dial command for {cname} ({num}) via SDCP — waiting for call audio...",
+                        )
+                    else:
+                        _push_call_event(
+                            "S24 Bluetooth Connected",
+                            f"Bluetooth connected to S24, but auto-dial via SDCP failed ({dial_info}). Tap dial for {cname} ({num}) on S24 within 45s.",
+                        )
+                    print(f"[SIMMU-CALL] Connected S24 Bluetooth ({s24_mac}) — waiting up to 45s for call HFP stream...", flush=True)
                     t_wait = time.time()
-                    while time.time() - t_wait < 25.0:
+                    stream_ready = False
+                    while time.time() - t_wait < 45.0:
                         si, so = find_and_route_bt_streams(s24_pa)
                         if si or so:
+                            stream_ready = True
                             break
                         if _read_call_control().get("mode") == "hangup":
                             break
                         await asyncio.sleep(0.5)
-                    if _read_call_control().get("mode") != "hangup":
+                    if not stream_ready:
+                        print(f"[SIMMU-CALL] No Bluetooth HFP call stream opened on S24 ({s24_mac}) within 45s — skipping Gemini Live.", flush=True)
+                        _push_call_event(
+                            "S24 Call Timed Out",
+                            f"Bluetooth connected to S24, but no call audio started for {cname} ({num}) within 45s. Disconnected Bluetooth.",
+                        )
+                    elif _read_call_control().get("mode") != "hangup":
+                        _push_call_event(
+                            "S24 Call Live",
+                            f"Call audio connected for {cname} ({num}) in {job_mode} mode — Simmu is live on the line.",
+                        )
+                        call_ran = True
                         await run_live_call_session(api_key, s24_pa, caller_label=cname, caller_number=num, outbound_goal=goal)
                 finally:
                     bt_disconnect(s24_mac)
                     _write_call_control(active=False, mode="simmu", device="", caller="")
+                    if call_ran:
+                        _push_call_event("S24 Call Ended", f"Call with {cname} ({num}) ended and Bluetooth disconnected cleanly.")
                 await asyncio.sleep(2.0)
                 continue
             if dial_2ndline_adb(num, serial=str(bridge_info.get("device_serial") or "")):
                 # Wait up to 20s for Bluetooth HFP SCO stream to open while ringing
                 t_wait = time.time()
+                stream_ready = False
                 while time.time() - t_wait < 20.0:
                     si, so = find_and_route_bt_streams(bt_mac)
                     if si or so:
+                        stream_ready = True
                         break
                     await asyncio.sleep(0.5)
-                await run_live_call_session(api_key, bt_mac, caller_label=cname, caller_number=num, outbound_goal=goal)
+                if not stream_ready:
+                    print(f"[SIMMU-CALL] No Bluetooth HFP call stream opened on OnePlus within 20s — skipping Gemini Live.", flush=True)
+                else:
+                    await run_live_call_session(api_key, bt_mac, caller_label=cname, caller_number=num, outbound_goal=goal)
                 await asyncio.sleep(2.0)
                 continue
 
