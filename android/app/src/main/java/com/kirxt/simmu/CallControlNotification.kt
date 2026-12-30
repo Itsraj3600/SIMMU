@@ -9,12 +9,12 @@ import android.content.Intent
 import android.media.AudioManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import com.kirxt.simmu.data.SimmuApiClient
+import com.kirxt.simmu.security.TokenStore
+import com.kirxt.simmu.voice.CallCompanionAudioClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 object CallControlNotification {
     const val CHANNEL_ID = "simmu_live_call_control"
@@ -59,7 +59,6 @@ object CallControlNotification {
             )
         }
 
-        val isHuman = mode == "human_only"
         val isCompanion = mode == "companion"
         val title = when {
             isCompanion -> "Companion Mode — You + Simmu ($caller)"
@@ -104,9 +103,10 @@ class CallControlActionReceiver : BroadcastReceiver() {
         val am = context.getSystemService(AudioManager::class.java)
 
         val store = TokenStore(context.applicationContext)
+        val token = store.getToken().orEmpty()
         val newMode = when (action) {
             CallControlNotification.ACTION_INTERRUPT -> {
-                CompanionAudioClient.stop()
+                CallCompanionAudioClient.stopShared()
                 @Suppress("DEPRECATION")
                 runCatching {
                     am?.stopBluetoothSco()
@@ -117,12 +117,12 @@ class CallControlActionReceiver : BroadcastReceiver() {
                 "human_only"
             }
             CallControlNotification.ACTION_COMPANION -> {
-                CompanionAudioClient.start(context, store.token())
+                CallCompanionAudioClient.startShared(context, token)
                 CallControlNotification.show(context, caller, "companion")
                 "companion"
             }
             CallControlNotification.ACTION_RESUME -> {
-                CompanionAudioClient.stop()
+                CallCompanionAudioClient.stopShared()
                 @Suppress("DEPRECATION")
                 runCatching {
                     am?.isSpeakerphoneOn = false
@@ -133,29 +133,16 @@ class CallControlActionReceiver : BroadcastReceiver() {
                 "simmu"
             }
             CallControlNotification.ACTION_END -> {
-                CompanionAudioClient.stop()
+                CallCompanionAudioClient.stopShared()
                 CallControlNotification.dismiss(context)
                 "hangup"
             }
             else -> return
         }
 
-        val baseUrl = store.serverUrl().trimEnd('/')
-        val token = store.token()
         CoroutineScope(Dispatchers.IO).launch {
             runCatching {
-                val conn = (URL("$baseUrl/api/call-bridge/mode").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 5000
-                    readTimeout = 5000
-                    setRequestProperty("Content-Type", "application/json")
-                    if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
-                }
-                val payload = JSONObject().put("mode", newMode).toString().toByteArray(Charsets.UTF_8)
-                conn.outputStream.use { it.write(payload) }
-                conn.responseCode
-                conn.disconnect()
+                SimmuApiClient.setCallControl(token, newMode)
             }
         }
     }

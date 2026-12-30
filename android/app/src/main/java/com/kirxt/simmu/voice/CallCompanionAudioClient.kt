@@ -1,11 +1,17 @@
 package com.kirxt.simmu.voice
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import androidx.core.content.ContextCompat
 import java.io.BufferedInputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
@@ -13,13 +19,15 @@ import java.net.Socket
 import kotlin.concurrent.thread
 
 /**
- * Bi-directional 16kHz 16-bit mono PCM client for Simmu Call Companion Mode
+ * Unified bi-directional 16kHz 16-bit mono PCM client for Simmu Call Companion Mode
  * (connects to simmu_bt_call_bridge.py on 100.86.4.2:18881).
  *
- * - On OnePlus calls: full 2-way mic + speaker works seamlessly on Galaxy S24.
- * - On S24 cellular calls: gracefully falls back to listen-only if Android locks AudioRecord.
+ * - Routes audio to S24 Earpiece (MODE_IN_COMMUNICATION, speakerphone off) with hardware AEC.
+ * - Gracefully falls back to listen-only if RECORD_AUDIO isn't granted or mic is busy on cellular call.
+ * - Shared singleton guard ensures notification controls & in-app popup never open two sockets at once.
  */
 class CallCompanionAudioClient(
+    private val context: Context,
     private val host: String,
     private val port: Int,
     private val token: String,
@@ -29,12 +37,20 @@ class CallCompanionAudioClient(
     @Volatile private var running = false
     @Volatile var micMuted: Boolean = false
     private var socket: Socket? = null
+    private var aec: AcousticEchoCanceler? = null
     private var rxThread: Thread? = null
     private var txThread: Thread? = null
 
     fun start() {
         if (running) return
         running = true
+        val am = context.applicationContext.getSystemService(AudioManager::class.java)
+        @Suppress("DEPRECATION")
+        runCatching {
+            am?.mode = AudioManager.MODE_IN_COMMUNICATION
+            am?.isSpeakerphoneOn = false
+        }
+
         rxThread = thread(name = "SimmuCompanionRx", isDaemon = true) {
             try {
                 onStatus("Connecting to call audio…")
@@ -61,10 +77,14 @@ class CallCompanionAudioClient(
                     return@thread
                 }
 
-                if (enableMic) {
+                val hasMicPerm = ContextCompat.checkSelfPermission(
+                    context.applicationContext,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (enableMic && hasMicPerm) {
                     startMicLoop(out)
                 } else {
-                    onStatus("Listening live (S24 call)")
+                    onStatus(if (!enableMic) "Listening live (S24 call)" else "Listen-only (no mic permission)")
                 }
 
                 val minBuf = AudioTrack.getMinBufferSize(
@@ -131,8 +151,15 @@ class CallCompanionAudioClient(
                     onStatus("Listen-only (mic busy on cellular call)")
                     return@thread
                 }
+                if (AcousticEchoCanceler.isAvailable()) {
+                    runCatching {
+                        aec = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
+                            enabled = true
+                        }
+                    }
+                }
                 recorder.startRecording()
-                onStatus("Companion Mode live (2-way audio)")
+                onStatus("Companion Mode live (Earpiece · 2-way)")
                 val buf = ByteArray(3200)
                 while (running) {
                     val n = recorder.read(buf, 0, buf.size)
@@ -144,6 +171,8 @@ class CallCompanionAudioClient(
             } catch (_: Exception) {
                 if (running) onStatus("Listen-only (mic busy)")
             } finally {
+                runCatching { aec?.release() }
+                aec = null
                 runCatching { recorder?.stop() }
                 runCatching { recorder?.release() }
             }
@@ -152,11 +181,51 @@ class CallCompanionAudioClient(
 
     fun stop() {
         running = false
+        runCatching { aec?.release() }
+        aec = null
         runCatching { socket?.close() }
         socket = null
+        val am = context.applicationContext.getSystemService(AudioManager::class.java)
+        runCatching { am?.mode = AudioManager.MODE_NORMAL }
     }
 
     companion object {
         private const val SAMPLE_RATE = 16000
+        private val lock = Any()
+        @Volatile private var activeClient: CallCompanionAudioClient? = null
+
+        fun startShared(
+            context: Context,
+            token: String,
+            host: String = "100.86.4.2",
+            port: Int = 18881,
+            enableMic: Boolean = true,
+            onStatus: (String) -> Unit = {}
+        ) {
+            synchronized(lock) {
+                activeClient?.stop()
+                val client = CallCompanionAudioClient(
+                    context = context.applicationContext,
+                    host = host,
+                    port = port,
+                    token = token,
+                    enableMic = enableMic,
+                    onStatus = onStatus
+                )
+                activeClient = client
+                client.start()
+            }
+        }
+
+        fun setSharedMicMuted(muted: Boolean) {
+            activeClient?.micMuted = muted
+        }
+
+        fun stopShared() {
+            synchronized(lock) {
+                activeClient?.stop()
+                activeClient = null
+            }
+        }
     }
 }

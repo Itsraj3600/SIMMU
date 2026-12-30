@@ -17,9 +17,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kirxt.simmu.CallControlNotification
 import com.kirxt.simmu.data.ActiveCallStatus
 import com.kirxt.simmu.data.SimmuApiClient
 import com.kirxt.simmu.security.TokenStore
@@ -38,22 +40,22 @@ fun LiveCallCompanionPopup(
     tokenStore: TokenStore,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var activeCall by remember { mutableStateOf<ActiveCallStatus?>(null) }
     var joined by remember { mutableStateOf(false) }
     var micMuted by remember { mutableStateOf(false) }
     var simmuMuted by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
-    var audioClient by remember { mutableStateOf<CallCompanionAudioClient?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
-            audioClient?.stop()
-            audioClient = null
+            CallCompanionAudioClient.stopShared()
         }
     }
 
     LaunchedEffect(Unit) {
+        var wasActive = false
         while (true) {
             val tok = tokenStore.getToken().orEmpty()
             if (tok.isNotBlank()) {
@@ -61,11 +63,19 @@ fun LiveCallCompanionPopup(
                     runCatching { SimmuApiClient.getActiveCallStatus(tok) }.getOrNull()
                 }
                 activeCall = st
-                if (st?.active != true && joined) {
-                    audioClient?.stop()
-                    audioClient = null
-                    joined = false
-                    statusText = ""
+                if (st?.active == true) {
+                    wasActive = true
+                    CallControlNotification.show(context, st.caller.ifBlank { "Active Call" }, st.mode)
+                } else {
+                    if (wasActive) {
+                        CallControlNotification.dismiss(context)
+                        wasActive = false
+                    }
+                    if (joined) {
+                        CallCompanionAudioClient.stopShared()
+                        joined = false
+                        statusText = ""
+                    }
                 }
             }
             delay(3000L)
@@ -119,15 +129,14 @@ fun LiveCallCompanionPopup(
                                 withContext(Dispatchers.IO) {
                                     runCatching { SimmuApiClient.setCallControl(tok, "companion", simmuMuted) }
                                 }
-                                val client = CallCompanionAudioClient(
+                                CallCompanionAudioClient.startShared(
+                                    context = context,
+                                    token = tok,
                                     host = call.companionHost,
                                     port = call.companionPort,
-                                    token = tok,
                                     enableMic = !isS24Call,
                                     onStatus = { msg -> statusText = msg }
                                 )
-                                audioClient = client
-                                client.start()
                                 joined = true
                             }
                         },
@@ -161,7 +170,7 @@ fun LiveCallCompanionPopup(
                         OutlinedButton(
                             onClick = {
                                 micMuted = !micMuted
-                                audioClient?.micMuted = micMuted
+                                CallCompanionAudioClient.setSharedMicMuted(micMuted)
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
@@ -195,8 +204,7 @@ fun LiveCallCompanionPopup(
                     }
                     Button(
                         onClick = {
-                            audioClient?.stop()
-                            audioClient = null
+                            CallCompanionAudioClient.stopShared()
                             joined = false
                             statusText = ""
                         },
