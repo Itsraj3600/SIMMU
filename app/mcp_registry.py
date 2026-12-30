@@ -30,6 +30,7 @@ import tools_composio
 import oauth_manager
 import simmu_mail
 import self_builder
+import tools_colab
 
 OAUTH_PROVIDER_FOR_MODULE = {
     "gmail": "google",
@@ -37,6 +38,7 @@ OAUTH_PROVIDER_FOR_MODULE = {
     "google_contacts": "google",
     "google_tasks_notes": "google",
     "google_drive": "google",
+    "google_colab": "google",
     "microsoft_onedrive": "microsoft",
     "github": "github",
 }
@@ -287,6 +289,23 @@ MODULE_DEFINITIONS: list[dict[str, Any]] = [
         "description": "OpenHands / Aider repo agent bridge on kirxt-homelab (guarded for multi-file writes).",
         "tools": [
             {"name": "code_sandbox_run", "description": "Run a guarded coding task in OpenHands/Aider", "tier": "guarded"},
+        ],
+    },
+    {
+        "id": "google_colab",
+        "name": "Google Colab (GPU & Python MCP)",
+        "category": "Web & Code",
+        "requires_network": True,
+        "tier": "autonomous",
+        "guarded_actions": ["create_runtime", "delete_runtime", "mcp_call"],
+        "config_keys": ["colab_oauth_token"],
+        "description": "Google Colab REST & Hosted MCP (T4/L4/A100 GPU runtimes & Python sandbox via Google AI Pro).",
+        "tools": [
+            {"name": "colab_list_specs", "description": "List available Google Colab CPU/GPU/TPU runtime specs", "tier": "autonomous"},
+            {"name": "colab_list_runtimes", "description": "List active Google Colab runtimes", "tier": "autonomous"},
+            {"name": "colab_create_runtime", "description": "Provision a new Google Colab GPU/CPU runtime", "tier": "guarded"},
+            {"name": "colab_delete_runtime", "description": "Shut down a Google Colab runtime to save compute units", "tier": "guarded"},
+            {"name": "colab_mcp_call", "description": "Call Google Colab hosted MCP server (tools/list or tools/call)", "tier": "guarded"},
         ],
     },
     # --- Category 4: Utilities (5) ---
@@ -722,6 +741,10 @@ def health_check(conn: sqlite3.Connection, module_id: str) -> dict[str, Any]:
             res = tools_dev.github_execute(conn, "repo_status", {"repo": "Itsraj3600/SIMMU"})
             ok = bool(res.get("ok"))
             detail = "GitHub API reachable" if ok else str(res.get("error"))
+        elif module_id == "google_colab":
+            res = tools_colab.colab_execute(conn, "list_specs", {})
+            ok = bool(res.get("ok"))
+            detail = f"Google Colab API OK (HTTP {res.get('status', 200)})" if ok else str(res.get("error", "Needs Google Colab scope"))
         elif module_id == "web_reader":
             ok = True
             detail = "Jina Reader (r.jina.ai) ready"
@@ -838,6 +861,11 @@ TOOL_PARAM_SCHEMAS: dict[str, dict[str, Any]] = {
     "github_workflow_runs": {"type": "object", "properties": {"repo": {"type": "string"}}, "required": ["repo"]},
     "github_trigger_workflow": {"type": "object", "properties": {"repo": {"type": "string"}, "workflow_id": {"type": "string"}, "ref": {"type": "string"}}, "required": ["repo", "workflow_id"]},
     "code_sandbox_run": {"type": "object", "properties": {"action": {"type": "string"}, "prompt": {"type": "string"}}, "required": ["prompt"]},
+    "colab_list_specs": {"type": "object", "properties": {}, "required": []},
+    "colab_list_runtimes": {"type": "object", "properties": {}, "required": []},
+    "colab_create_runtime": {"type": "object", "properties": {"accelerator": {"type": "string", "description": "CPU, T4, L4, or A100"}, "machine_type": {"type": "string"}}, "required": []},
+    "colab_delete_runtime": {"type": "object", "properties": {"runtime_id": {"type": "string"}}, "required": ["runtime_id"]},
+    "colab_mcp_call": {"type": "object", "properties": {"method": {"type": "string", "description": "MCP method (default tools/list)"}, "tool_name": {"type": "string", "description": "Colab MCP tool name to invoke"}, "arguments": {"type": "object"}}, "required": []},
     "weather_forecast": {"type": "object", "properties": {"lat": {"type": "number", "description": "Latitude (North Bay ON = 46.3091, Toronto = 43.6532)"}, "lon": {"type": "number", "description": "Longitude (North Bay ON = -79.4608, Toronto = -79.3832)"}, "days": {"type": "integer", "description": "Forecast days (1-7)"}}, "required": []},
     "maps_geocode": {"type": "object", "properties": {"query": {"type": "string", "description": "City, address, or place name"}}, "required": ["query"]},
     "maps_distance": {"type": "object", "properties": {"lat1": {"type": "number"}, "lon1": {"type": "number"}, "lat2": {"type": "number"}, "lon2": {"type": "number"}}, "required": ["lat1", "lon1", "lat2", "lon2"]},
@@ -1023,6 +1051,8 @@ def dispatch_tool(conn: sqlite3.Connection, tool_name: str, args: dict[str, Any]
         return tools_dev.github_execute(conn, tool_name.removeprefix("github_"), args)
     if tool_name == "code_sandbox_run":
         return tools_dev.code_sandbox_execute(conn, str(args.get("action", "edit_files")), args)
+    if tool_name.startswith("colab_"):
+        return tools_colab.colab_execute(conn, tool_name.removeprefix("colab_"), args)
     if tool_name == "weather_forecast":
         return tools_utilities.weather_execute(float(args.get("lat", 43.6532)), float(args.get("lon", -79.3832)), int(args.get("days", 3)))
     if tool_name == "maps_geocode":
@@ -1117,6 +1147,7 @@ def dispatch_tool(conn: sqlite3.Connection, tool_name: str, args: dict[str, Any]
             str(args.get("target", "")),
             str(args.get("goal", "")),
             via=str(args.get("via") or "oneplus"),
+            mode=str(args.get("mode") or "simmu"),
         )
     if tool_name == "simmu_call_bridge_status":
         return simmu_mail.get_bridge_status()

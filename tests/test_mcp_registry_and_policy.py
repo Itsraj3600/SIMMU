@@ -34,12 +34,13 @@ class TestMcpRegistryAndPolicy(unittest.TestCase):
 
     def test_all_27_modules_present(self) -> None:
         modules = mcp_registry.list_modules(self.conn)
-        self.assertEqual(len(modules), 29)
+        self.assertEqual(len(modules), 30)
         ids = {m["id"] for m in modules}
         self.assertIn("gmail", ids)
         self.assertIn("composio", ids)
         self.assertIn("paperless_ngx", ids)
         self.assertIn("nextcloud", ids)
+        self.assertIn("google_colab", ids)
         self.assertIn("web_search", ids)
         self.assertIn("weather", ids)
         self.assertIn("model_router", ids)

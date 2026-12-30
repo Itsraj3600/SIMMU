@@ -31,6 +31,7 @@ GOOGLE_SCOPES = " ".join([
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/documents",
+    "https://www.googleapis.com/auth/colaboratory",
 ])
 
 MICROSOFT_SCOPES = "Files.ReadWrite User.Read offline_access"
