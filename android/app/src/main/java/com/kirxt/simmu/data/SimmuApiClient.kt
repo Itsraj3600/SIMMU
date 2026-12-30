@@ -68,6 +68,15 @@ data class SimmuTaskNotification(
     val createdAt: String
 )
 
+data class ActiveCallStatus(
+    val active: Boolean,
+    val caller: String,
+    val device: String,
+    val mode: String,
+    val companionHost: String = "100.86.4.2",
+    val companionPort: Int = 18881
+)
+
 data class SimmuJobStep(
     val id: Long,
     val seq: Int,
@@ -1298,6 +1307,41 @@ object SimmuApiClient {
             val body = readBody(conn, status)
             if (status !in 200..299) throw IOException(errorMessage(body, status))
             return JSONObject(body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun getActiveCallStatus(token: String): ActiveCallStatus? {
+        val conn = openConnection("/api/simmu-mail/active-call", "GET", token)
+        try {
+            val status = conn.responseCode
+            val body = readBody(conn, status)
+            if (status !in 200..299) return null
+            val obj = JSONObject(body)
+            val active = obj.optBoolean("active_call", obj.optBoolean("active", false))
+            return ActiveCallStatus(
+                active = active,
+                caller = obj.optString("caller", obj.optString("caller_name", "")),
+                device = obj.optString("device", "oneplus"),
+                mode = obj.optString("mode", "simmu"),
+                companionHost = obj.optString("companion_host", "100.86.4.2"),
+                companionPort = obj.optInt("companion_port", 18881)
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun setCallControl(token: String, mode: String, muteSimmu: Boolean = false): Boolean {
+        val conn = openConnection("/api/simmu-mail/call-control", "POST", token)
+        try {
+            conn.doOutput = true
+            val payload = JSONObject().put("mode", mode).put("mute_simmu", muteSimmu)
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val status = conn.responseCode
+            readBody(conn, status)
+            return status in 200..299
         } finally {
             conn.disconnect()
         }

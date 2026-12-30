@@ -21,8 +21,8 @@ android {
         applicationId = "com.kirxt.simmu"
         minSdk = 26
         targetSdk = 35
-        versionCode = 63
-        versionName = "1.3.9"
+        versionCode = 64
+        versionName = "1.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {

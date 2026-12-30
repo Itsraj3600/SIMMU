@@ -1457,6 +1457,8 @@ private fun SimmuHome(
                 }
             }
 
+            com.kirxt.simmu.ui.LiveCallCompanionPopup(tokenStore = tokenStore)
+
             when (screen) {
                 SimmuScreen.Scheduled -> ScheduledTasksScreen()
                 SimmuScreen.SimmuMail -> SimmuMailScreen(tokenStore = tokenStore, onBack = { screen = SimmuScreen.Chat })
