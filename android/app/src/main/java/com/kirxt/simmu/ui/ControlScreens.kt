@@ -50,6 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -362,7 +363,7 @@ fun PermissionsApprovalsScreen(tokenStore: TokenStore) {
 @Composable
 fun VaultScreen(tokenStore: TokenStore) {
     val context = LocalContext.current
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val km = remember(context) { context.getSystemService(android.app.KeyguardManager::class.java) }
     val deviceSecure = km?.isDeviceSecure == true
