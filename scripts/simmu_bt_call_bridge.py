@@ -808,7 +808,12 @@ async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "
                         break
                     recorded_pcm.extend(data)
                     _broadcast_companion_pcm(data)
-                    if _read_call_control().get("mode") == "human_only":
+                    _ctrl_now = _read_call_control()
+                    _mode_now = _ctrl_now.get("mode", "simmu")
+                    if _mode_now == "handoff":
+                        stop_event.set()
+                        break
+                    if _mode_now == "human_only":
                         continue
                     await ws.send(json.dumps({
                         "realtimeInput": {
@@ -844,7 +849,7 @@ async def run_live_call_session(api_key: str, bt_mac: str, caller_label: str = "
                     out_tr = (sc.get("outputTranscription") or {}).get("text", "").strip()
                     if out_tr:
                         _append_transcript("Simmu", out_tr)
-                    if ctrl.get("mode") == "human_only":
+                    if ctrl.get("mode") in ("human_only", "handoff") or ctrl.get("mute_simmu"):
                         continue
                     mt = sc.get("modelTurn") or {}
                     for part in mt.get("parts") or []:

@@ -32,8 +32,10 @@ def _normalize_phone(raw: str) -> str:
     return f"+1{dig}" if len(dig) == 10 else f"+{dig}"
 
 
-def import_vcf_contacts(vcf_text: str) -> int:
-    """Parse a VCF (vCard) file and merge contacts into contacts_cache.json."""
+def import_vcf_contacts(vcf_text: str) -> tuple[int, int]:
+    """Parse a VCF (vCard) file and merge contacts into contacts_cache.json.
+    Returns (added_count, total_count).
+    """
     existing: list[dict[str, str]] = []
     if CONTACTS_CACHE_PATH.exists():
         try:
@@ -44,12 +46,19 @@ def import_vcf_contacts(vcf_text: str) -> int:
             existing = []
     seen = {(str(c.get("name", "")).lower(), re.sub(r"\D", "", str(c.get("number", "")))[-10:]) for c in existing if isinstance(c, dict)}
     added = 0
-    for block in re.split(r"BEGIN:VCARD", vcf_text or "", flags=re.IGNORECASE):
+    # Unfold folded vCard lines (CRLF/LF followed by space or tab)
+    unfolded = re.sub(r"\r?\n[ \t]", "", vcf_text or "")
+    for block in re.split(r"BEGIN:VCARD", unfolded, flags=re.IGNORECASE):
         if "END:VCARD" not in block.upper():
             continue
-        m_fn = re.search(r"(?im)^FN[^:]*:(.+)$", block)
+        m_fn = re.search(r"(?im)^(?:[^:\n]*\.)?FN[^:]*:(.+)$", block)
         name = m_fn.group(1).strip() if m_fn else ""
-        for m_tel in re.finditer(r"(?im)^TEL[^:]*:(.+)$", block):
+        if not name:
+            m_n = re.search(r"(?im)^(?:[^:\n]*\.)?N[^:]*:(.+)$", block)
+            if m_n:
+                parts = [p.strip() for p in m_n.group(1).split(";") if p.strip()]
+                name = " ".join(reversed(parts[:2])) if len(parts) >= 2 else " ".join(parts)
+        for m_tel in re.finditer(r"(?im)^(?:[^:\n]*\.)?TEL[^:]*:(.+)$", block):
             num = m_tel.group(1).strip()
             dig = re.sub(r"\D", "", num)[-10:]
             if name and len(dig) >= 7 and (name.lower(), dig) not in seen:
@@ -58,7 +67,38 @@ def import_vcf_contacts(vcf_text: str) -> int:
                 added += 1
     MAIL_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     CONTACTS_CACHE_PATH.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
-    return added
+    return added, len(existing)
+
+
+def search_local_contacts(query: str, limit: int = 10) -> list[dict[str, str]]:
+    """Search contacts_cache.json by name or phone digits; returns list of {name, number}."""
+    q = (query or "").strip().lower()
+    q_digits = re.sub(r"\D", "", q)
+    if not CONTACTS_CACHE_PATH.exists():
+        return []
+    try:
+        contacts = json.loads(CONTACTS_CACHE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    if not isinstance(contacts, list):
+        return []
+    if not q:
+        return [{"name": str(c.get("name") or ""), "number": str(c.get("number") or "")} for c in contacts[:limit] if isinstance(c, dict)]
+    tokens = [t for t in re.split(r"\s+", q) if t]
+    exact: list[dict[str, str]] = []
+    partial: list[dict[str, str]] = []
+    for c in contacts:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "")
+        num = str(c.get("number") or "")
+        low = name.lower()
+        num_dig = re.sub(r"\D", "", num)
+        if q in low or (len(q_digits) >= 4 and q_digits in num_dig):
+            exact.append({"name": name, "number": num})
+        elif tokens and all(t in low for t in tokens):
+            partial.append({"name": name, "number": num})
+    return (exact + partial)[:limit]
 
 
 def _lookup_local_contact(query: str) -> tuple[str, str]:
@@ -111,10 +151,11 @@ def set_call_mode(
     active: bool | None = None,
     device: str | None = None,
     caller: str | None = None,
+    mute_simmu: bool | None = None,
 ) -> dict[str, Any]:
-    """Update live call-bridge mode (simmu | human_only | hangup) shared with host bridge."""
+    """Update live call-bridge mode (simmu | companion | human_only | handoff | hangup) shared with host bridge."""
     clean_mode = (mode or "simmu").strip().lower()
-    if clean_mode not in ("simmu", "human_only", "companion", "hangup"):
+    if clean_mode not in ("simmu", "human_only", "companion", "handoff", "hangup"):
         return {"ok": False, "error": "invalid_mode"}
     cur = get_call_mode()
     cur.pop("ok", None)
@@ -125,6 +166,8 @@ def set_call_mode(
         cur["device"] = device
     if caller is not None:
         cur["caller"] = caller
+    if mute_simmu is not None:
+        cur["mute_simmu"] = bool(mute_simmu)
     cur["updated_at"] = time.time()
     MAIL_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     CALL_CONTROL_PATH.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -297,24 +340,23 @@ def resolve_phone_number(conn: sqlite3.Connection, target: str) -> tuple[str, st
         num = f"+{digits}" if raw.startswith("+") else (f"+1{digits}" if len(digits) == 10 else f"+{digits}")
         return num, raw
     tok = oauth_manager.get_access_token(conn, "google")
-    if not tok:
-        return "", raw
-    try:
-        url = "https://people.googleapis.com/v1/people:searchContacts?" + urlencode({"query": raw, "readMask": "names,phoneNumbers"})
-        req = Request(url, headers={"Authorization": f"Bearer {tok}"})
-        data = json.loads(urlopen(req, timeout=6).read().decode("utf-8"))
-        for r in (data.get("results") or []):
-            p = r.get("person") or {}
-            phones = p.get("phoneNumbers") or []
-            names = p.get("names") or []
-            if phones and phones[0].get("value"):
-                p_val = str(phones[0]["value"]).strip()
-                p_dig = re.sub(r"\D", "", p_val)
-                num = f"+{p_dig}" if p_val.startswith("+") else (f"+1{p_dig}" if len(p_dig) == 10 else f"+{p_dig}")
-                disp = str(names[0].get("displayName", raw)) if names else raw
-                return num, disp
-    except Exception:
-        pass
+    if tok:
+        try:
+            url = "https://people.googleapis.com/v1/people:searchContacts?" + urlencode({"query": raw, "readMask": "names,phoneNumbers"})
+            req = Request(url, headers={"Authorization": f"Bearer {tok}"})
+            data = json.loads(urlopen(req, timeout=6).read().decode("utf-8"))
+            for r in (data.get("results") or []):
+                p = r.get("person") or {}
+                phones = p.get("phoneNumbers") or []
+                names = p.get("names") or []
+                if phones and phones[0].get("value"):
+                    p_val = str(phones[0]["value"]).strip()
+                    p_dig = re.sub(r"\D", "", p_val)
+                    num = f"+{p_dig}" if p_val.startswith("+") else (f"+1{p_dig}" if len(p_dig) == 10 else f"+{p_dig}")
+                    disp = str(names[0].get("displayName", raw)) if names else raw
+                    return num, disp
+        except Exception:
+            pass
     local_num, local_name = _lookup_local_contact(raw)
     if local_num:
         return local_num, local_name
@@ -396,4 +438,25 @@ def queue_outbound_call(conn: sqlite3.Connection, target: str, goal: str, via: s
     if via_clean == "s24":
         set_call_mode(mode_clean, active=True, device="s24", caller=contact_name)
     status = get_bridge_status()
-    return {"ok": True, "queued": True, "via": via_clean, "mode": mode_clean, "job": job, "bridge_status": status}
+    if via_clean == "s24":
+        note = (
+            f"Call job QUEUED for Galaxy S24 ({mode_clean} mode) to {contact_name} ({number}). "
+            "The call has NOT started or completed yet. The homelab bridge is connecting Bluetooth to Kirat's S24 "
+            "and waiting up to 45s for the call to be dialed on the S24. Tell Kirat truthfully that Bluetooth is "
+            "connecting and to dial/start the call on S24 — do NOT claim the call already happened or that you already spoke to them."
+        )
+    else:
+        note = (
+            f"Call job QUEUED for OnePlus 2ndLine ({mode_clean} mode) to {contact_name} ({number}). "
+            "The call has NOT been answered or completed yet — do NOT claim you already spoke to them."
+        )
+    return {
+        "ok": True,
+        "queued": True,
+        "call_started": False,
+        "via": via_clean,
+        "mode": mode_clean,
+        "job": job,
+        "bridge_status": status,
+        "note": note,
+    }

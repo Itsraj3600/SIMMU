@@ -1867,9 +1867,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(401, {"error": "unauthorized"})
                 return
             st = dict(simmu_mail.get_bridge_status() or {})
-            st.setdefault("companion_host", "100.86.4.2")
-            st.setdefault("companion_port", 18881)
-            self.send_json(200, st)
+            cm = dict(simmu_mail.get_call_mode() or {})
+            merged = {
+                **st,
+                "active": bool(cm.get("active", st.get("active_call", False))),
+                "active_call": bool(cm.get("active", st.get("active_call", False))),
+                "mode": cm.get("mode", "simmu"),
+                "device": cm.get("device", st.get("device", "")),
+                "caller": cm.get("caller", st.get("caller", "")),
+                "mute_simmu": bool(cm.get("mute_simmu", False)),
+                "companion_host": "100.86.4.2",
+                "companion_port": 18881,
+            }
+            self.send_json(200, merged)
             return
         if path == "/api/call-bridge/active":
             authorization = self.headers.get("Authorization", "")
@@ -1877,22 +1887,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(401, {"error": "unauthorized"})
                 return
             self.send_json(200, simmu_mail.get_call_mode())
-            return
-        if path == "/api/simmu-mail/call-control":
-            authorization = self.headers.get("Authorization", "")
-            if not (auth_ok(authorization) or is_admin(authorization)):
-                self.send_json(401, {"error": "unauthorized"})
-                return
-            body = self.read_json()
-            mode = str(body.get("mode") or "companion").strip().lower()
-            if mode not in ("simmu", "companion", "handoff"):
-                mode = "companion"
-            mute_simmu = bool(body.get("mute_simmu", False))
-            ctrl = {"mode": mode, "mute_simmu": mute_simmu, "updated_at": time.time()}
-            ctrl_path = Path(DB_PATH).parent / "simmu_mail" / "call_control.json"
-            ctrl_path.parent.mkdir(parents=True, exist_ok=True)
-            ctrl_path.write_text(json.dumps(ctrl), encoding="utf-8")
-            self.send_json(200, {"ok": True, **ctrl})
             return
         if path == "/api/simmu-mail":
             authorization = self.headers.get("Authorization", "")
@@ -3070,6 +3064,20 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     conn.close()
             self.send_json(200, {"ok": True, "updated": updated})
+            return
+        if path == "/api/simmu-mail/call-control":
+            authorization = self.headers.get("Authorization", "")
+            if not (auth_ok(authorization) or is_admin(authorization)):
+                self.send_json(401, {"error": "unauthorized"})
+                return
+            body = self.read_json()
+            mode = str(body.get("mode") or "companion").strip().lower()
+            mute_simmu = body.get("mute_simmu")
+            res = simmu_mail.set_call_mode(
+                mode,
+                mute_simmu=(bool(mute_simmu) if mute_simmu is not None else None),
+            )
+            self.send_json(200, res)
             return
         if path == "/api/simmu-mail/call-event":
             authorization = self.headers.get("Authorization", "")
